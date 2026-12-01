@@ -52,6 +52,15 @@ class InputError(Exception):
 
 # --------------------------------------------------------------------------- DEM
 
+def progress(stage, message, **extra):
+    """One progress line on stderr for the engine (HIDRO-CONTRACT §1, --progress); never on stdout."""
+    try:
+        sys.stderr.write("NXH_PROGRESS " + json.dumps({"stage": stage, "message": message, **extra}, ensure_ascii=False) + "\n")
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001 — progress is best effort
+        pass
+
+
 def utm_epsg(lon, lat):
     zone = min(max(int((lon + 180) // 6) + 1, 1), 60)
     return (32600 if lat >= 0 else 32700) + zone
@@ -109,7 +118,9 @@ class Glo30:
             meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
             return arr, tr, {"tiles": meta["tiles"], "cached": True}
         srcs = []
-        for nm in glo30_names(w, s, e, n):
+        names = glo30_names(w, s, e, n)
+        progress("dem", f"descargando GLO-30: {len(names)} tesela(s) posibles para la ventana")
+        for nm in names:
             url = GLO30_URL.format(n=nm)
             try:
                 ds = rasterio.open("/vsicurl/" + url)
@@ -124,6 +135,7 @@ class Glo30:
         if not srcs:
             raise InputError(f"no hay teselas GLO-30 para la ventana ({w:.3f}, {s:.3f}, {e:.3f}, {n:.3f}); "
                              "revise el punto o la conexión a internet")
+        progress("dem", f"reproyectando {len(srcs)} tesela(s) GLO-30 a la ventana")
         try:
             arr, tr = warp_into(srcs, crs, bounds, self.res)
         finally:
@@ -839,7 +851,10 @@ def run(req):
     truncated = None  # basin at the click in the last window it touched the edge of (a lower bound of the true one)
     while True:
         bounds = bounds_list[0] if bounds_list else prov.clip(aligned_bounds(wx, wy, half, prov.res))
+        progress("window", f"ventana de {round((bounds[2] - bounds[0]) / 1000, 1):g} km: leyendo el DEM",
+                 window_km=round((bounds[2] - bounds[0]) / 1000, 3), expansion=expansions)
         arr, tr, meta = prov.read(crs, bounds)
+        progress("routing", "ruteo D8: relleno de depresiones, direcciones y acumulación")
         if not np.any(arr != NODATA):
             raise InputError("el DEM no tiene datos en la ventana del punto")
         route, crec = condition_dem(arr, tr, cond, T_work) if cond else (None, None)
@@ -899,6 +914,7 @@ def run(req):
                           "message": f"la cuenca importada y la del DEM no coinciden (IoU {iou:.2f}, área DEM {dem_area:.3f} km² "
                                      f"vs {mo['area_km2']:.3f} km²): verifique la divisoria o el exutorio"})
     else:
+        progress("basin", "cuenca, cauce principal y morfometría")
         mo = morphometry(rt, m, outlet)
 
     pinned = pin is not None or radius <= 0 or (isinstance(pick, int) and not isinstance(pick, bool))
@@ -964,6 +980,7 @@ def run(req):
           "geometry": {"type": "Point", "coordinates": [c["lon"], c["lat"]]}} for c in cand_out]
 
     # the D8 network of this routing window around the basin (the DEM catchment in boundary mode)
+    progress("network", "red de drenaje de la ventana (streams.geojson)")
     region = network_region(rt, [m] + ([mb] if boundary is not None else []), [(x, y), (ox, oy)])
     net_feats, net = stream_network(rt, region, to_ll)
     reg_ll = transform_bounds(crs, "EPSG:4326", rt.tr.c + region[2] * rt.tr.a, rt.tr.f + region[1] * rt.tr.e,
@@ -1116,6 +1133,7 @@ def main():
     # (and -I ignores PYTHONIOENCODING), which garbled ©, ó and – in the DEM attribution and messages
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")  # progress lines (NXH_PROGRESS) carry accents too
     try:
         req = json.loads(sys.stdin.read())
         out = run_streams(req) if req.get("action") == "streams" else run(req)

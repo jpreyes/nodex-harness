@@ -5,6 +5,9 @@
 //         mandatory. With --dry-run nothing is written and the proposed case text comes back, so a client
 //         (opennodex) can show the change as a diff before the engineer accepts it.
 // case new     a minimal valid case (name, structure type, optional site). Never overwrites.
+// case set     one field of the case (name, structure.*, site, inputs.<op>…) set or removed, validated, with
+//         --dry-run like adopt. Never contract or adopted (that is adopt).
+
 // case status  the adopted chain as the memoria will see it: per stage the adopted run, its state
 //         (ok · verify · stale · broken · available · pending · optional), key values with their runId,
 //         the chain issues and the latest report. Reads only; nothing is recorded.
@@ -105,7 +108,64 @@ export function newCase({ casePath, name, type, roadCategory, lon, lat, label })
   }
 }
 
+// ------------------------------------------------------------------ set
+
+const KEY_RE = /^[A-Za-z_][\w-]*$/;
+const SETTABLE_ROOTS = ["name", "structure", "site", "inputs"];
+
+/**
+ * Set (or with unset, remove) one field of a case, by its dotted path: name, structure.roadCategory, site,
+ * inputs.culvert, inputs.rainfall.idfStation… Intermediate objects are created. The result must still be a
+ * valid case (§2); op inputs are checked when the op runs. contract and adopted are not settable here.
+ * @param {{ casePath: string, path: string, value?: any, unset?: boolean, dryRun?: boolean }} a
+ */
+export function setCaseField({ casePath, path, value, unset = false, dryRun = false }) {
+  try {
+    if (!casePath) return fail("case", "a case file is required");
+    const cp = resolve(casePath);
+    if (!existsSync(cp)) return fail("case", `case not found: ${cp}`);
+    const keys = String(path ?? "").split(".");
+    if (!path || keys.length > 8 || !keys.every((k) => KEY_RE.test(k))) return fail("path", `not a field path: "${path ?? ""}" (dotted keys, e.g. inputs.culvert.D_m)`);
+    if (!SETTABLE_ROOTS.includes(keys[0])) return fail("path", `${keys[0]} is not set here — settable: ${SETTABLE_ROOTS.join(", ")} (adoptions go through nxh adopt)`);
+    if (keys[0] === "inputs" && keys.length === 1) return fail("path", "set one op's inputs (inputs.<op>), not the whole inputs object");
+    if (!unset && value === undefined) return fail("value", "a value is required (--value '<json>' or --file <json>), or --unset");
+    let cur;
+    try { cur = readCaseText(cp); } catch (e) { return fail("case", `not valid JSON: ${e.message}`); }
+    const next = structuredClone(cur.data);
+    let o = next;
+    for (const k of keys.slice(0, -1)) {
+      if (o[k] == null) { if (unset) break; o[k] = {}; }
+      if (!isObj(o[k])) return fail("path", `${keys.slice(0, keys.indexOf(k) + 1).join(".")} is not an object`);
+      o = o[k];
+    }
+    const last = keys[keys.length - 1];
+    const previous = isObj(o) && last in o ? structuredClone(o[last]) : undefined;
+    if (unset) { if (isObj(o)) delete o[last]; } else o[last] = value;
+    const v = validateCase(next);
+    if (!v.ok) return { ok: false, exitCode: 2, errors: v.errors };
+    const text = caseText(next, cur.eol);
+    if (!dryRun) writeFileSync(cp, text);
+    return { ok: true, case: cp, path, ...(unset ? { unset: true } : { value }), previous: previous ?? null, dryRun: !!dryRun, changed: text !== cur.text, ...(dryRun ? { text } : {}) };
+  } catch (e) {
+    return fail("set", e.message);
+  }
+}
+
 // ------------------------------------------------------------------ status
+
+/** The case fields each stage reads (the same inputs DEPENDS compares): where an editor sends the engineer. */
+export const STAGE_INPUTS = {
+  watershed: ["site", "inputs.watershed"],
+  streamflow: ["inputs.streamflow"],
+  design_flow: ["inputs.rainfall", "inputs.design_flow", "inputs.return_period"],
+  culvert: ["inputs.return_period", "inputs.culvert"],
+  bridge: ["inputs.bridge"],
+  terrain: ["inputs.terrain"],
+  profiles: ["inputs.reach"],
+  return_period: ["structure.roadCategory", "inputs.return_period"],
+  rainfall: ["inputs.rainfall"],
+  stations: ["site", "inputs.stations"],
+};
 
 // The inputs each stage depends on and the canonical form compared: the same rule the memoria applies.
 
@@ -158,7 +218,7 @@ export function caseStatus(casePath) {
       const ad = isObj(data.adopted?.[key]) ? data.adopted[key] : null;
       const latest = latestOf(key);
       const out = {
-        key, op: key, label: LABEL[key] ?? key, required, adoptable: ADOPTABLE.includes(key),
+        key, op: key, label: LABEL[key] ?? key, required, adoptable: ADOPTABLE.includes(key), inputs: STAGE_INPUTS[key] ?? [],
         adopted: ad ? { runId: ad.runId ?? null, justification: ad.justification ?? "" } : null,
         run: null, state: "pending", issues: [], values: [],
         latest: latest ? { runId: latest.runId, status: latest.status, startedAt: latest.startedAt } : null,
@@ -220,7 +280,7 @@ export function caseStatus(casePath) {
     const aux = ["terrain", "profiles", "return_period", "rainfall", "stations"].map((k) => {
       if (k === "terrain" && isObj(data.adopted?.terrain)) return stage("terrain", false);
       const latest = latestOf(k);
-      return { key: k, op: k, label: LABEL[k] ?? k, required: false, adoptable: ADOPTABLE.includes(k), adopted: null, run: null,
+      return { key: k, op: k, label: LABEL[k] ?? k, required: false, adoptable: ADOPTABLE.includes(k), inputs: STAGE_INPUTS[k] ?? [], adopted: null, run: null,
         state: latest ? "available" : "optional", issues: [], values: [],
         latest: latest ? { runId: latest.runId, status: latest.status, startedAt: latest.startedAt } : null, newer: false,
         runCount: all.filter((r) => r.op === k).length };

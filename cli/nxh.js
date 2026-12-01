@@ -5,7 +5,9 @@
 import { resolve, join, dirname } from "node:path";
 import { capabilities, validate, run, runs, show, query, defaultStore } from "../engine/src/index.js";
 import { startMapServer, openBrowser } from "./map/server.js";
-import { adoptRun, newCase, caseStatus } from "./case.js";
+import { adoptRun, newCase, caseStatus, setCaseField } from "./case.js";
+import { readFileSync } from "node:fs";
+import { setProgressSink } from "../engine/src/progress.js";
 import { importHecras, reachApply } from "./case-io.js";
 import { streams as streamsCmd, printStreams } from "./streams.js";
 
@@ -14,9 +16,11 @@ const USAGE = `usage: nxh <command> [--json]
 commands:
   capabilities                       ops, contract version and the pinned externals
   validate <case.hidro.json>         check a case against the contract; runs nothing
-  run <op> <case.hidro.json> [--store <dir>]
+  run <op> <case.hidro.json> [--store <dir>] [--progress]
                                      run one op and record it (manifest + hashes);
-                                     default store: <case folder>/.nxh/runs
+                                     default store: <case folder>/.nxh/runs. --progress writes
+                                     one JSON line per step on stderr ({"progress": {op, stage,
+                                     message, t_s}}): DEM download, window, routing, CAD…
   runs list [--store <dir> | --case <case>]
   runs show <runId> [--store <dir> | --case <case>]
   query <runId> <valueId> [--store <dir> | --case <case>]
@@ -39,6 +43,9 @@ commands:
   case new <case.hidro.json> --name <name> --type <culvert|bridge|…> [--road primary|collector]
            [--lon <deg> --lat <deg> [--label <text>]]
                                      a minimal valid case; never overwrites
+  case set <case.hidro.json> <field.path> (--value '<json>' | --file <json> | --unset) [--dry-run]
+                                     set or remove one field (name, structure.*, site, inputs.<op>…),
+                                     validated; --dry-run writes nothing and returns the case text
   case status <case.hidro.json>      the adopted chain: each stage's run, state (ok, verify, stale,
                                      broken…), key values, chain issues and the latest memoria
   streams <case.hidro.json> [--run <runId> | --all] [--force]
@@ -59,7 +66,7 @@ function parse(argv) {
   const pos = [], flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "-h" || a === "--help" || a === "--no-open" || a === "--to-reach" || a === "--dry-run" || a === "--all" || a === "--force") flags[a.replace(/^-+/, "")] = true;
+    if (a === "--json" || a === "-h" || a === "--help" || a === "--no-open" || a === "--to-reach" || a === "--dry-run" || a === "--all" || a === "--force" || a === "--unset" || a === "--progress") flags[a.replace(/^-+/, "")] = true;
     else if (a.startsWith("--")) flags[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -140,6 +147,9 @@ function human(cmd, out) {
     case "case new":
       console.log(`escrito: ${out.case}`);
       break;
+    case "case set":
+      console.log(`${out.dryRun ? "(sin escribir) " : ""}${out.path}${out.unset ? " eliminado" : ` = ${JSON.stringify(out.value)}`}${out.changed ? "" : " (sin cambios)"} — ${out.case}`);
+      break;
     case "case status":
       console.log(`${out.name ?? "?"} · ${out.structure?.type ?? "?"} · contrato ${out.contractVersion}`);
       for (const s of [...out.stages, ...out.aux.filter((a) => a.adopted || a.latest)]) {
@@ -161,6 +171,7 @@ async function main() {
   const { pos, flags } = parse(process.argv.slice(2));
   const [cmd, ...rest] = pos;
   if (!cmd || flags.help || flags.h) { console.log(USAGE); return 0; }
+  if (flags.progress) setProgressSink((ev) => process.stderr.write(JSON.stringify({ progress: ev }) + "\n"));
   const storeOf = () => (flags.store ? resolve(flags.store) : flags.case ? defaultStore(flags.case) : resolve(".nxh", "runs"));
 
   let key = cmd, out;
@@ -210,7 +221,14 @@ async function main() {
     case "case":
       key = `case ${rest[0]}`;
       if (rest[0] === "status" && rest[1]) out = caseStatus(rest[1]);
-      else if (rest[0] === "new" && rest[1]) {
+      else if (rest[0] === "set" && rest[1] && rest[2]) {
+        let value;
+        try {
+          if (flags.file != null) value = JSON.parse(readFileSync(resolve(flags.file), "utf8").replace(/^\uFEFF/, ""));
+          else if (flags.value != null) value = JSON.parse(flags.value);
+        } catch (e) { out = { ok: false, exitCode: 2, errors: [{ path: "value", message: `not JSON: ${e.message}` }] }; break; }
+        out = setCaseField({ casePath: rest[1], path: rest[2], value, unset: !!flags.unset, dryRun: !!flags["dry-run"] });
+      } else if (rest[0] === "new" && rest[1]) {
         const num = (x) => (x == null ? undefined : Number(x));
         out = newCase({ casePath: rest[1], name: flags.name, type: flags.type, roadCategory: flags.road, lon: num(flags.lon), lat: num(flags.lat), label: flags.label });
       } else { console.error(USAGE); return 2; }

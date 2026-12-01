@@ -141,6 +141,7 @@ def run(req):
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")  # progress lines (NXH_PROGRESS) carry accents too
     try:
         out = run(json.loads(sys.stdin.read()))
     except InputError as e:

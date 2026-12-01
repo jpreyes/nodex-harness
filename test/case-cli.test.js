@@ -89,3 +89,50 @@ test("case new: a minimal valid case, never overwritten", () => {
   const q = writeCase(d, baseCase({ normal_depth: { section: rect(4), Q: 10, n: 0.015, slope: 0.001 } }), "canal.hidro.json");
   assert.equal(json(nxh("case", "status", q, "--json")).stages.length, 3);
 });
+
+test("case set: dotted field, dry-run, unset; contract and adopted refused; the result stays valid", () => {
+  const d = tmp();
+  const p = join(d, "obra.hidro.json");
+  assert.equal(nxh("case", "new", p, "--name", "Obra", "--type", "culvert", "--json").status, 0);
+  const before = readFileSync(p, "utf8");
+  const dry = json(nxh("case", "set", p, "inputs.culvert.D_m", "--value", "1.5", "--dry-run", "--json"));
+  assert.equal(dry.ok, true);
+  assert.equal(JSON.parse(dry.text).inputs.culvert.D_m, 1.5);
+  assert.equal(readFileSync(p, "utf8"), before, "dry-run writes nothing");
+  for (const [args, path] of [
+    [["adopted.culvert", "--value", "{}"], "path"],
+    [["contract", "--value", "\"hidro/0.1\""], "path"],
+    [["inputs", "--value", "{}"], "path"],
+    [["site", "--value", "{\"lon\": 500, \"lat\": 0}"], "site.lon"],
+    [["inputs.culvert", "--value", "{not json"], "value"],
+    [["inputs..x", "--value", "1"], "path"],
+  ]) {
+    const r = nxh("case", "set", p, ...args, "--json");
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(JSON.parse(r.stdout).errors[0].path, path, args.join(" "));
+  }
+  assert.equal(readFileSync(p, "utf8"), before, "refused sets write nothing");
+  const set = json(nxh("case", "set", p, "inputs.return_period", "--value", "{\"culvertClass\":\"large\"}", "--json"));
+  assert.equal(set.previous, null);
+  assert.equal(JSON.parse(readFileSync(p, "utf8")).inputs.return_period.culvertClass, "large");
+  const un = json(nxh("case", "set", p, "inputs.return_period.culvertClass", "--unset", "--json"));
+  assert.equal(un.previous, "large");
+  assert.deepEqual(JSON.parse(readFileSync(p, "utf8")).inputs.return_period, {});
+  const st = json(nxh("case", "status", p, "--json"));
+  assert.deepEqual(st.stages.find((x) => x.key === "culvert").inputs, ["inputs.return_period", "inputs.culvert"]);
+});
+
+test("run --progress: start and end lines on stderr as JSON, stdout unchanged", () => {
+  const d = tmp();
+  const p = join(d, "obra.hidro.json");
+  nxh("case", "new", p, "--name", "Obra", "--type", "culvert", "--road", "collector", "--json");
+  nxh("case", "set", p, "inputs.return_period", "--value", "{\"culvertClass\":\"small\"}", "--json");
+  const r = nxh("run", "return_period", p, "--progress", "--json");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).ok, true);
+  const ev = r.stderr.trim().split(/\r?\n/).map((l) => JSON.parse(l).progress);
+  assert.deepEqual(ev.map((e) => e.stage), ["start", "end"]);
+  assert.equal(ev[1].ok, true);
+  assert.equal(ev[0].op, "return_period");
+  assert.equal(nxh("run", "return_period", p, "--json").stderr, "", "no progress without the flag");
+});

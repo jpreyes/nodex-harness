@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.15.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.16.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -31,16 +31,19 @@ nxh run <op> <caso.hidro.json> [--store <dir>] --json
   - `nxh reach apply <runId> --case <caso.hidro.json> --json`: escribe en `inputs.reach.sections` los puntos de una corrida `profiles` (§4.11) íntegra, con la corrida como procedencia. No es una corrida.
   - `nxh adopt <op> <runId> --case <caso.hidro.json> --justification "<texto>" [--dry-run] --json`: escribe `adopted.<op> = { runId, justification }` (ops `watershed`, `streamflow`, `design_flow`, `culvert`, `bridge`, `terrain`). La corrida debe estar en el almacén del caso, ser de esa op, haber terminado bien y estar íntegra; para `bridge` o `culvert`, coincidir con `structure.type`. La justificación es obligatoria (hasta 4000 caracteres). Con `--dry-run` no escribe y responde `text`, el caso que escribiría, para que un cliente (opennodex) muestre el cambio antes de que el ingeniero lo acepte. Responde `adopted` y `previous`. No es una corrida; código 2 si algo no calza.
   - `nxh case new <caso.hidro.json> --name <nombre> --type <tipo> [--road primary|collector] [--lon <°> --lat <°> [--label <texto>]] --json`: crea un caso mínimo válido; nunca sobrescribe.
-  - `nxh case status <caso.hidro.json> --json`: la cadena adoptada como la ve `report` (misma regla de insumos, `DEPENDS` de `report.js`). Por etapa: la corrida, su estado (`ok`, `verify`, `stale`, `broken`, `available`, `pending`, `optional`), los valores clave, las alertas y los problemas de cadena (`chain_mismatch`, `chain_incomplete`, `stale_run`); además, las ops auxiliares con su última corrida y la última memoria (si es borrador y la ruta del DOCX). Solo lee.
+  - `nxh case set <caso.hidro.json> <campo> (--value '<json>' | --file <json> | --unset) [--dry-run] --json`: fija o elimina un campo del caso por su ruta con puntos (`name`, `structure.*`, `site`, `inputs.<op>` y lo que cuelga de ellos, p. ej. `inputs.culvert.D_m`); crea los objetos intermedios. El caso resultante debe ser válido (§2); las entradas de cada op se revisan al correrla. No toca `contract` ni `adopted` (eso es `nxh adopt`). Con `--dry-run` no escribe y responde `text`, como `adopt`. Responde `value` (o `unset`), `previous` y `changed`. No es una corrida; código 2 si algo no calza.
+  - `nxh case status <caso.hidro.json> --json`: la cadena adoptada como la ve `report` (misma regla de insumos, `DEPENDS` de `report.js`). Por etapa: los campos del caso que lee (`inputs`, p. ej. `["inputs.return_period", "inputs.culvert"]`), la corrida, su estado (`ok`, `verify`, `stale`, `broken`, `available`, `pending`, `optional`), los valores clave, las alertas y los problemas de cadena (`chain_mismatch`, `chain_incomplete`, `stale_run`); además, las ops auxiliares con su última corrida y la última memoria (si es borrador y la ruta del DOCX). Solo lee.
   - `nxh streams <caso> [--run <runId> | --all] [--force] --json`: la red D8 de corridas `watershed` anteriores a `streams.geojson`, para la ventana del DEM de la corrida (§4.1, «Red de corridas anteriores»). No es una corrida.
 
   - `nxh map <caso.hidro.json> [--port <n>] [--no-open]` (`--port 0` elige un puerto libre; la primera línea de la salida estándar es `nxh map: <url>`): visor local de las corridas `watershed` del caso (§4.1): la red D8 del DEM (`streams.geojson`), la cuenca, el cauce principal, el punto, los candidatos y el exutorio sobre imagen satelital (Esri World Imagery) u OpenStreetMap. Es un servidor http sin dependencias que escucha solo en `127.0.0.1` (puerto 8765 por defecto) y rechaza las peticiones cuyo `Host` no sea `127.0.0.1` o `localhost`. El ingeniero hace clic sobre una línea de flujo del DEM, fija ahí el exutorio (escribe `inputs.watershed.outlet` con la ventana de la red y corre `watershed`; si la corrida falla, el caso vuelve a como estaba) y adopta una corrida con su justificación (`adopted.watershed`). En los modos **Tramo** y **Estructura** (§4.11) el ingeniero dibuja el eje del tramo y sus secciones, les da geometría (DEM, levantamiento, KML/KMZ/shapefile, modelo HEC-RAS o a mano), llena el puente o la alcantarilla, corre la op y adopta la corrida (`adopted.bridge`, `adopted.culvert`). No escribe nada fuera del caso y de su carpeta `.nxh` (corridas y archivos subidos en `.nxh/inputs/`). API (JSON, solo desde la misma página; cada una valida su entrada y, si dispara una corrida que falla, deja el caso como estaba): `GET /api/state[?run=<runId>]`, `POST /api/outlet { lon, lat, window_km, window_center }`, `POST /api/adopt { runId, justification }` (corridas `watershed`, `bridge` o `culvert`; la obra debe ser del tipo del caso), `GET /api/reach`, `GET /api/run?id=<runId>`, `POST /api/reach { axis, sections, n? }`, `POST /api/upload { files: [{ name, base64 }], crs? }`, `POST /api/gis/apply { file, layer, features?, use: axis | sections | outlet | boundary, crs?, reverse?, run?, snap_m? }`, `POST /api/profiles { source, sections?, dem?, step_m?, survey? }`, `POST /api/hecras { file, flow?, crs?, bridge?, profile? }`, `POST /api/structure { kind: bridge | culvert, data }`, `POST /api/run { op: bridge | culvert }`.
 
-El servidor MCP (`mcp/server.js`) expone las mismas órdenes como tools. No agrega lógica propia: `hydro_capabilities`, `hydro_validate_case`, `hydro_run`, `hydro_list_runs`, `hydro_show_run` y `hydro_query` (el motor), y `hydro_case_status`, `hydro_adopt` (con `dry_run`), `hydro_streams`, `hydro_import_hecras` y `hydro_reach_apply` (las órdenes de la CLI del mismo nombre). Solo `hydro_adopt`, `hydro_reach_apply` e `hydro_import_hecras` con `out` escriben el caso; sus instrucciones piden hacerlo solo con el acuerdo del ingeniero. `nxh case new` y `nxh map` quedan solo en la CLI.
+**Avance (`--progress`):** con `nxh run … --progress` la salida de error lleva una línea JSON por paso, `{"progress": {"op", "stage", "message", "t_s", …}}`: `start` y `end` (con `ok`) de toda op, y los pasos largos (`dem` descarga y reproyección de GLO-30, `window` cada ventana con `window_km`, `routing`, `basin`, `network`, `cad`, `surface`, `base`, `fuse`, `data` descargas DGA/CR2). Es solo informativo: no entra al resultado ni al manifiesto, y las demás líneas de la salida de error siguen siendo diagnósticos. La salida estándar no cambia.
+
+El servidor MCP (`mcp/server.js`) expone las mismas órdenes como tools. No agrega lógica propia: `hydro_capabilities`, `hydro_validate_case`, `hydro_run`, `hydro_list_runs`, `hydro_show_run` y `hydro_query` (el motor), y `hydro_case_status`, `hydro_adopt` (con `dry_run`), `hydro_streams`, `hydro_import_hecras`, `hydro_reach_apply` y `hydro_case_set` (las órdenes de la CLI del mismo nombre). Solo `hydro_adopt`, `hydro_reach_apply`, `hydro_case_set` e `hydro_import_hecras` con `out` escriben el caso; sus instrucciones piden hacerlo solo con el acuerdo del ingeniero. `nxh case new` y `nxh map` quedan solo en la CLI.
 
 ## 2. El caso (`*.hidro.json`)
 
-El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica. Solo estas órdenes de la CLI (y sus tools MCP, §1) lo escriben, y por una acción explícita del ingeniero: `nxh case new` (crea uno), `nxh adopt`, `nxh import hecras --out` y `nxh reach apply` (§1), y `nxh map` (al fijar el exutorio, editar el tramo o la estructura, construir la superficie de un plano CAD, cortar secciones o adoptar una corrida).
+El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica. Solo estas órdenes de la CLI (y sus tools MCP, §1) lo escriben, y por una acción explícita del ingeniero: `nxh case new` (crea uno), `nxh case set`, `nxh adopt`, `nxh import hecras --out` y `nxh reach apply` (§1), y `nxh map` (al fijar el exutorio, editar el tramo o la estructura, construir la superficie de un plano CAD, cortar secciones o adoptar una corrida).
 
 ```json
 {
@@ -71,7 +74,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.15.0",
+  "contractVersion": "0.16.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -567,6 +570,12 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.16.0** (2026-12-01):
+  - CLI `nxh case set`: fija o elimina un campo del caso (`name`, `structure.*`, `site`, `inputs.<op>…`), validado y con `--dry-run`. Para editores de entradas como el panel de opennodex.
+  - `nxh run --progress`: avance de la op en la salida de error, una línea JSON por paso (§1). Los workers de Python lo informan con líneas `NXH_PROGRESS` y escriben su salida de error en UTF-8.
+  - `nxh case status`: cada etapa trae `inputs`, los campos del caso que lee.
+  - MCP: `hydro_case_status`, `hydro_adopt`, `hydro_streams`, `hydro_import_hecras`, `hydro_reach_apply` y `hydro_case_set`.
+  - Solo agrega: las respuestas y los casos anteriores no cambian.
 - **0.15.0** (2026-12-01):
   - `watershed`: quemado del DEM (`burn`, desde GeoJSON, el eje del tramo o un KML/KMZ/shapefile) y roturas de terraplén (`breach`), solo para el ruteo, con `dem_burned`, `result.conditioning` y `burn.geojson`. `nxh streams` y el visor calculan la red D8 de corridas anteriores sin tocarlas (`.nxh/derived/streams/`).
   - `bridge`: pendiente de fricción por conducción media por defecto (`frictionSlope`, koi-flow `cebda18`), contraste de niveles con HEC-RAS (`hecrasCheck`; `no_hecras_check` solo sin contraste) y contraste de socavación FHWA HEC-18 (5.ª ed.), que no reemplaza al MC-V3. `nxh import hecras --results` lee los niveles de la exportación GIS de HEC-RAS.

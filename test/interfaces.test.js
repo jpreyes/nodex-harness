@@ -65,7 +65,7 @@ test("MCP: initialize, tools/list and a hydro_run that records a run", async () 
 
     const tools = (await rpc("tools/list", {})).result.tools.map((t) => t.name);
     assert.deepEqual(tools, ["hydro_capabilities", "hydro_validate_case", "hydro_run", "hydro_list_runs", "hydro_show_run", "hydro_query",
-      "hydro_case_status", "hydro_adopt", "hydro_streams", "hydro_import_hecras", "hydro_reach_apply"]);
+      "hydro_case_status", "hydro_adopt", "hydro_case_set", "hydro_streams", "hydro_import_hecras", "hydro_reach_apply"]);
 
     const call = await rpc("tools/call", { name: "hydro_run", arguments: { op: "normal_depth", case: "caso.hidro.json" } });
     assert.equal(call.result.isError, false);
@@ -92,7 +92,15 @@ test("MCP: initialize, tools/list and a hydro_run that records a run", async () 
     const hr = await call_("hydro_import_hecras", { geometry: "no-existe.g01" });
     assert.equal(hr.isError, true);
     assert.match(hr.out.errors[0].message, /no existe/);
-    assert.equal(readFileSync(p, "utf8"), before, "failed calls write nothing");
+    const bad = await call_("hydro_case_set", { case: "caso.hidro.json", path: "adopted.watershed", value: {} });
+    assert.equal(bad.out.errors[0].path, "path", "adoptions only through hydro_adopt");
+    const dry = await call_("hydro_case_set", { case: "caso.hidro.json", path: "site", value: { lon: -71, lat: -32 }, dry_run: true });
+    assert.equal(dry.isError, false);
+    assert.equal(dry.out.changed, true);
+    assert.equal(dry.out.text, undefined, "the proposed text stays out of the model's context");
+    assert.equal(readFileSync(p, "utf8"), before, "failed calls and dry runs write nothing");
+    const set = await call_("hydro_case_set", { case: "caso.hidro.json", path: "site.label", value: "km 3" });
+    assert.equal(set.isError, true, "site.label alone leaves a site without lon/lat: invalid");
 
     const err = await rpc("tools/call", { name: "hydro_run", arguments: { op: "nope", case: "caso.hidro.json" } });
     assert.equal(err.result.isError, true);

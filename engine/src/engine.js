@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { readCase, validateCase } from "./case.js";
+import { beginOp, endOp } from "./progress.js";
 import { writeRun, listRuns, readRun, defaultStore } from "./run-store.js";
 import { koiStatus } from "./koi.js";
 import { pythonStatus } from "./python.js";
@@ -77,6 +78,7 @@ export async function run(opName, casePath, opts = {}) {
   const store = opts.store ?? defaultStore(info.path);
   const startedAt = new Date();
   let result = null, status = "ok", error = null, artifacts = [], opExternals = {};
+  beginOp(opName);
   try {
     // an op may return result files (artifacts) and externals for the manifest; both leave result.json
     ({ artifacts = [], externals: opExternals = {}, ...result } = await op.run({ caseData: info.data, casePath: info.path }));
@@ -85,6 +87,7 @@ export async function run(opName, casePath, opts = {}) {
     status = "failed";
     error = { message: e?.message ?? String(e), ...(e?.inputErrors ? { inputErrors: e.inputErrors } : {}) };
   }
+  endOp(status === "ok");
   const { manifest, manifestPath } = writeRun({
     store, op: opName, caseInfo: info, result, status, error, artifacts,
     startedAt, finishedAt: new Date(), externals: { koiFlow: koiProvenance(), ...opExternals },

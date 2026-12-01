@@ -10,7 +10,7 @@
 import { createInterface } from "node:readline";
 import { resolve, isAbsolute } from "node:path";
 import { capabilities, validate, run, runs, show, query, defaultStore, ENGINE, CONTRACT_VERSION } from "../engine/src/index.js";
-import { adoptRun, caseStatus, ADOPTABLE } from "../cli/case.js";
+import { adoptRun, caseStatus, setCaseField, ADOPTABLE } from "../cli/case.js";
 import { importHecras, reachApply } from "../cli/case-io.js";
 import { streams } from "../cli/streams.js";
 
@@ -19,7 +19,7 @@ const abs = (p) => (isAbsolute(p) ? p : resolve(WORKDIR, p));
 const storeArg = (a) => (a.store ? abs(a.store) : a.case ? defaultStore(abs(a.case)) : resolve(WORKDIR, ".nxh", "runs"));
 
 const INSTRUCTIONS = `nxh — motor hidráulico de nodex-harness (HIDRO-CONTRACT ${CONTRACT_VERSION}).
-- El caso (*.hidro.json) es la fuente de verdad. Cámbialo con tus herramientas de archivo, como diffs que el ingeniero ve. Este servidor lo escribe solo con hydro_adopt, hydro_reach_apply e hydro_import_hecras (con out), y solo cuando el ingeniero lo pidió.
+- El caso (*.hidro.json) es la fuente de verdad. Cámbialo con tus herramientas de archivo, como diffs que el ingeniero ve. Este servidor lo escribe solo con hydro_adopt, hydro_case_set, hydro_reach_apply e hydro_import_hecras (con out), y solo cuando el ingeniero lo pidió. hydro_case_set fija un campo validado (con dry_run para mostrar el cambio); cada etapa de hydro_case_status dice qué campos lee (inputs).
 - Empieza por hydro_case_status: la cadena adoptada etapa por etapa (corrida, estado, valores clave, problemas de cadena), como la verá la memoria.
 - Todo número que reportes viene de hydro_run o hydro_query, citando su runId. Nunca de memoria.
 - Las decisiones (T, método, Q de diseño) las propones tú, pero las adopta el ingeniero, con su justificación. Usa hydro_adopt solo con su acuerdo explícito y con la justificación que él dio o aprobó; muéstrale antes el cambio con dry_run (adopted y previous).
@@ -111,6 +111,25 @@ const TOOLS = [
     },
     call: (a) => {
       const { exitCode, text, ...out } = adoptRun({ casePath: abs(a.case), op: a.op, runId: a.runId, justification: a.justification, dryRun: !!a.dry_run });
+      return out;
+    },
+  },
+  {
+    name: "hydro_case_set",
+    description: "Set (or with unset remove) one field of the case by its dotted path: name, structure.roadCategory, site, inputs.<op> or a field under it (e.g. inputs.culvert.D_m, inputs.rainfall.idfStation). Intermediate objects are created; the case must stay valid (op inputs are checked when the op runs). Not contract or adopted (use hydro_adopt). Only with the engineer's agreement; dry_run validates and writes nothing. Each stage in hydro_case_status lists the fields it reads (inputs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        case: { type: "string" },
+        path: { type: "string", description: "Dotted field path, e.g. inputs.culvert or site" },
+        value: { description: "The new value (any JSON)" },
+        unset: { type: "boolean", description: "Remove the field instead" },
+        dry_run: { type: "boolean" },
+      },
+      required: ["case", "path"],
+    },
+    call: (a) => {
+      const { exitCode, text, ...out } = setCaseField({ casePath: abs(a.case), path: a.path, value: a.value, unset: !!a.unset, dryRun: !!a.dry_run });
       return out;
     },
   },

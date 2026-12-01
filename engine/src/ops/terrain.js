@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { dirname, resolve, isAbsolute, join, basename } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { runWorker } from "../python.js";
+import { progress } from "../progress.js";
 import { readCad, inventory, dxfModule } from "../terrain/cad.js";
 import { cadMap, checkCrs, isApprox } from "../terrain/crs.js";
 import { buildCadSurface, coverageOutline, fuse, suggestLayers, layerCounts } from "../terrain/surface.js";
@@ -129,6 +130,7 @@ export default {
 
     // 1. the plan: DWG converted (cached in .nxh/cad), DXF parsed by koi-flow
     let cad;
+    progress("cad", `leyendo el plano ${c.file}${/\.dwg$/i.test(c.file) ? " (un DWG se convierte con la consola de AutoCAD: puede tardar)" : ""}`);
     try { cad = await readCad(file, { cacheDir: join(caseDir, ".nxh", "cad"), label: c.file }); }
     catch (e) { if (e.code === "no_converter" || /DXF|DWG|AC10|SECTION/.test(e.message)) reject([`terrain.cad.file: ${e.message}`]); throw e; }
     let parsed = planParsed(cad, c);
@@ -182,6 +184,7 @@ export default {
     if (isApprox(crs)) flag("datum_shift_approx", `${crs.label}: el cambio de datum a WGS84 es de 3 parámetros (koi-flow proj.js, IGM), con error de algunos metros que varía por zona; ajuste dx, dy contra la imagen o un punto conocido`);
 
     // 3. the plan's surface (koi-flow) and its coverage
+    progress("surface", `superficie del plano (${c.method ?? "TIN"}) con ${layers.length} capa(s)`);
     const surf = await buildCadSurface(parsed, layers, { method: c.method, cell_m: c.cell_m, coverage_m: c.coverage_m, useText: !!c.use_text });
     const { demM } = surf;
     if (c.method === "tin" && surf.method !== "tin") flag("method_fallback", "se pidió TIN pero las capas no traen caras 3D (3DFACE): se usaron curvas y puntos (Laplace)");
@@ -228,6 +231,7 @@ export default {
       mkdirSync(tmpDir, { recursive: true });
       const out = join(tmpDir, `base-${randomBytes(4).toString("hex")}.f32`);
       try {
+        progress("base", "superficie base: leyendo el DEM");
         const r = await runWorker("terrain.py", { epsg: crs.epsg, bounds: [T.x0, T.y0, T.x1, T.y1], cell, dem: d.path ? { ...d, absPath: at(d.path) } : { source: "glo30" }, cacheDir: join(caseDir, ".nxh", "cache"), out });
         if (!r.ok) { const e = new Error(r.kind === "internal" ? `terrain: ${r.error}` : r.error); if (r.kind === "input") e.inputErrors = [r.error]; throw e; }
         const buf = readFileSync(out);
@@ -270,6 +274,7 @@ export default {
     }
 
     // 7. fusion
+    progress("fuse", "fusión del plano con la base");
     const fz = await fuse(surf, map, T, base, { feather_m: feather, dz: off.dz, base_dz: f.base_dz ?? 0 });
     // the vertical bias between the plan and the base where they overlap: proposed, applied only when the case says so
     const E = fz.edge;

@@ -10,6 +10,7 @@
 // The DGA's own portal (SNIA) needs a reCAPTCHA and its real-time network a login: neither is
 // used. Cache: $NXH_CACHE or ~/.nxh/cache, folder dga/.
 
+import { progress } from "../progress.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -37,6 +38,7 @@ const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 const ageDays = (iso) => (Date.now() - Date.parse(iso)) / 86_400_000;
 
 async function get(url, referer) {
+  progress("data", `descargando ${new URL(url).hostname}${new URL(url).pathname.length > 1 ? new URL(url).pathname.slice(0, 60) : ""}`);
   const res = await fetch(url, { headers: { "user-agent": UA, ...(referer ? { referer } : {}) } });
   if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
