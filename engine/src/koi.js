@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REPO_ROOT } from "./version.js";
 
-export const KOI_PINNED_COMMIT = "3afd47ea66baea53f7804ffcbf0bdc7c58ca0e41";
+export const KOI_PINNED_COMMIT = "c8414382ce0261774cb2b0a1ff6065f9faeff741";
 
 export function koiDir() {
   return resolve(process.env.NXH_KOI_DIR ?? join(REPO_ROOT, "vendor", "koi-flow"));

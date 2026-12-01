@@ -91,3 +91,30 @@ test("bridge op: a low deck goes to pressure flow and fails the freeboard", asyn
   assert.equal(out.result.compliant, false);
   assert.ok(out.result.cases[0].freeboard < 1);
 });
+
+test("bridge op: n by subsection (overbanks rougher than the channel) raises the water and splits Q", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5), Q: { design: 180, verification: 240 } };
+  const banks = (s) => ({ ...s, banks: [30 - 0, 60] });
+  const comp = { ...base, n: { left: 0.06, channel: 0.035, right: 0.06 }, sections: base.sections.map(banks) };
+  const a = await run("bridge", writeCase(d, caseOf(base), "u.hidro.json"));
+  const b = await run("bridge", writeCase(d, caseOf(comp), "c.hidro.json"));
+  assert.equal(b.ok, true, JSON.stringify(b.error));
+  assert.ok(!b.result.flags.some((f) => f.code === "single_n") && a.result.flags.some((f) => f.code === "single_n"));
+  const c = b.result.cases[0];
+  assert.ok(c.wse > a.result.cases[0].wse, "rougher overbanks → higher water at the bridge");
+  assert.ok(c.alpha > 1 && Math.abs(c.split.reduce((s, x) => s + x.Q, 0) - 180) < 1e-6);
+  assert.ok(c.split.find((x) => x.zone === "channel").V > c.split.find((x) => x.zone === "left").V);
+  const bad = await run("bridge", writeCase(d, caseOf({ ...base, n: comp.n }), "bad.hidro.json"));
+  assert.equal(bad.ok, false);
+  assert.match(JSON.stringify(bad.error), /banks/);
+});
+
+test("strips: with n by station each strip carries its conveyance; uniform n is ec. 3.707.405(2).6", () => {
+  const pts = [{ s: 0, z: 5 }, { s: 10, z: 0 }, { s: 40, z: 0 }, { s: 50, z: 5 }];
+  const u = strips(pts, 3, 300, 10), v = strips(pts, 3, 300, 10, () => 0.04);
+  u.forEach((x, i) => assert.ok(near(x.q, v[i].q, 1e-9)));
+  const w = strips(pts, 3, 300, 10, (s) => (s < 10 || s > 40 ? 0.08 : 0.03));
+  assert.ok(near(w.reduce((a, x) => a + x.q * x.B, 0), 300, 1e-9));
+  assert.ok(w[0].q < u[0].q && w[5].q > u[5].q, "rough banks carry less, the channel more");
+});

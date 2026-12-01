@@ -15,6 +15,17 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => Number.isFinite(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
 const zMin = (pts) => Math.min(...pts.map((p) => p.z));
+const okN = (v) => num(v) && v > 0 && v < 0.3;
+const isComposite = (n) => isObj(n);
+const okComposite = (n) => isObj(n) && okN(n.channel) && (n.left == null || okN(n.left)) && (n.right == null || okN(n.right));
+
+/** Roughness of a section in koi-flow terms: a number, or left/channel/right split at the bank stations. */
+function koiRug(n, banks) {
+  if (!isComposite(n)) return n;
+  return { izq: n.left ?? n.channel, cauce: n.channel, der: n.right ?? n.channel, sIzq: banks[0], sDer: banks[1] };
+}
+/** n at station s of a section (for the scour strips). */
+const nAtOf = (n, banks) => (s) => (!isComposite(n) ? n : s < banks[0] ? n.left ?? n.channel : s > banks[1] ? n.right ?? n.channel : n.channel);
 
 function checkInputs(w) {
   const e = [];
@@ -24,10 +35,14 @@ function checkInputs(w) {
     w.sections.forEach((s, i) => {
       if (!num(s.station)) e.push(`sections[${i}].station: m, increasing downstream`);
       if (!Array.isArray(s.pts) || s.pts.length < 3 || !s.pts.every((p) => num(p.s) && num(p.z))) e.push(`sections[${i}].pts: ≥ 3 points { s, z }`);
+      const n = s.n ?? w.n;
+      if (s.n != null && !(okN(s.n) || okComposite(s.n))) e.push(`sections[${i}].n: number or { left, channel, right }`);
+      if (isComposite(n) && !(Array.isArray(s.banks) && s.banks.length === 2 && num(s.banks[0]) && num(s.banks[1]) && s.banks[0] < s.banks[1]))
+        e.push(`sections[${i}].banks: [left bank station, right bank station] (m), needed with n by subsection`);
     });
     if (w.sections.filter((s) => s.bridge).length !== 1) e.push("sections: exactly one section must have bridge: true");
   }
-  if (!(num(w.n) && w.n > 0 && w.n < 0.3)) e.push("n: Manning coefficient of the reach (one value; Tabla 3.707.104 / 3.705.1.A)");
+  if (!(okN(w.n) || okComposite(w.n))) e.push("n: Manning coefficient of the reach — one value, or { left, channel, right } with sections[].banks (Tabla 3.707.104 / 3.705.1.A)");
   if (!num(w.lowChord_m)) e.push("lowChord_m: elevation of the underside of the deck (cota de bajo viga), m");
   if (!num(w.deckTop_m)) e.push("deckTop_m: elevation of the road crest over the bridge, m");
   if (w.piers != null && !(Array.isArray(w.piers) && w.piers.every((p) => num(p.s) && num(p.width_m) && p.width_m > 0))) e.push("piers: [{ s, width_m, length_m?, shape?, skew_deg? }]");
@@ -97,17 +112,20 @@ export default {
     const kSections = secs.map((s, i) => ({
       station: s.station, nombre: s.name ?? (i === bi ? "puente" : `sección ${i + 1}`),
       pts: i === bi ? bridgePts : s.pts,
+      n: koiRug(s.n ?? w.n, s.banks),
       ...(i === bi ? { puente: { Zlow: w.lowChord_m, Zcrest: w.deckTop_m, Bopen, pilas: pierWidth, Lw: w.deckLength_m ?? Bopen } } : {}),
     }));
     if (!w.downstream) flag("downstream_normal_depth", "condición de borde aguas abajo: altura normal con la pendiente media del lecho del tramo");
-    flag("single_n", "un solo n de Manning para todo el tramo (cauce y planicies con igual rugosidad)");
+    const composite = secs.some((s) => isComposite(s.n ?? w.n));
+    if (!composite) flag("single_n", "un solo n de Manning por sección (cauce y planicies con igual rugosidad)");
+    const nBridge = bsec.n ?? w.n;
 
     const bed = w.bed;
     const cases = [], checks = [];
     for (const [kind, Q, T] of [["design", flows.design, flows.T.T_design], ["verification", flows.verification, flows.T.T_verification]]) {
       if (!num(Q)) continue;
       const prof = ejeRemanso(kSections, {
-        Q, n: w.n, Cc: w.Cc ?? 0.1, Ce: w.Ce ?? 0.3, regimen: w.regime ?? "auto",
+        Q, n: 0.035, Cc: w.Cc ?? 0.1, Ce: w.Ce ?? 0.3, regimen: w.regime ?? "auto",
         ...(num(w.downstream?.wse_m) ? { wseAguasAbajo: w.downstream.wse_m } : {}),
       });
       const at = prof.perfil[bi];
@@ -121,7 +139,7 @@ export default {
         ok: freeboard >= need - 1e-9, value: freeboard, cmp: ">=", limit: need, unit: "m", source: `${MC_EDITION}, Tabla 3.702.2.B, nota ${kind === "design" ? "(3)" : "(4)"}` });
 
       // scour at the bridge section with the same T (note (1) of Tabla 3.702.2.B), free-surface geometry
-      const st = strips(bsec.pts, Math.min(wse, w.lowChord_m), Q, w.strips ?? 12);
+      const st = strips(bsec.pts, Math.min(wse, w.lowChord_m), Q, w.strips ?? 12, nAtOf(nBridge, bsec.banks));
       const gen = st.map((s) => ({ ...s, ...generalScour(s, { T, D50_mm: bed.D50_mm, ks_mm: bed.D65_mm, D_neill_mm: bed.D_neill_mm, cohesive: bed.cohesive, gammaS: bed.gammaS, gammaMix: bed.gammaMix }) }));
       if (bed.cohesive) flag("neill_not_cohesive", "lecho cohesivo: el método de Neill no aplica (3.707.405(3))");
       const stripAt = (s) => gen.find((x) => s >= x.s0 && s <= x.s1) ?? gen.reduce((a, x) => (Math.abs(x.sMid - s) < Math.abs(a.sMid - s) ? x : a));
@@ -143,14 +161,16 @@ export default {
         const r = abutmentScour({ L: a.length_m, h: Math.max(g.h, 0.05), V, Vc, type: a.type, skew_deg: a.skew_deg });
         return { side: a.side, length_m: a.length_m, h: g.h, V, Vc, ...r, general: g.sLL, total: r.value + g.sLL };
       });
-      cases.push({ kind, T, Q, wse, energy: at.E, velocity: at.V, froude: at.Fr, depth: wse - zInv, regime: pr.regimen, pressure: pr.regimen !== "libre" ? pr : null,
+      const split = at.reparto ? at.reparto.filter((x) => x.A > 0).map((x) => ({ zone: !num(x.desde) ? "left" : !num(x.hasta) ? "right" : "channel", n: x.n, A: x.A, Q: x.Q, V: x.V })) : null;
+      cases.push({ kind, T, Q, wse, energy: at.E, velocity: at.V, froude: at.Fr, alpha: at.alfa, split, depth: wse - zInv, regime: pr.regimen, pressure: pr.regimen !== "libre" ? pr : null,
         freeboard, profile: prof.perfil.map((p) => ({ station: p.station, name: p.nombre, wse: p.WSE, energy: p.E, V: p.V, Fr: p.Fr })),
         strips: gen.map((g) => ({ s0: +g.s0.toFixed(2), s1: +g.s1.toFixed(2), h: g.h, q: g.q, zBed: g.zBed, sLL: g.sLL, sNeill: g.sNeill })),
         generalMaxLL: Math.max(...gen.map((g) => g.sLL)), generalMaxNeill: bed.cohesive ? null : Math.max(...gen.map((g) => g.sNeill)), piers, abutments: abut });
     }
 
-    const used = { sections: secs.length, bridgeStation: bsec.station, n: w.n, lowChord_m: w.lowChord_m, deckTop_m: w.deckTop_m, piers: (w.piers ?? []).length, bed, flows: flows.source };
-    const assumptions = ["flujo permanente 1D, paso estándar con pérdidas por contracción y expansión (koi-flow remanso.js)", "pilas como obstrucción sólida en la sección del puente (método de energía)", "socavación en aguas claras con transporte incipiente: condición más desfavorable (3.707.401)"];
+    const used = { sections: secs.length, bridgeStation: bsec.station, n: w.n, ...(bsec.n != null ? { nBridge: bsec.n } : {}), lowChord_m: w.lowChord_m, deckTop_m: w.deckTop_m, piers: (w.piers ?? []).length, bed, flows: flows.source };
+    const assumptions = ["flujo permanente 1D, paso estándar con pérdidas por contracción y expansión (koi-flow remanso.js)",
+      composite ? "rugosidad por subsección (planicie izquierda, cauce, planicie derecha) con los bordes del cauce de cada sección: conducción subdividida y coeficiente α, como el 1D de HEC-RAS" : "un solo n por sección", "pilas como obstrucción sólida en la sección del puente (método de energía)", "socavación en aguas claras con transporte incipiente: condición más desfavorable (3.707.401)"];
     const src = `${MC_EDITION}, Tabla 3.702.2.B y 3.707.4; koi-flow remanso.js / puente_presion.js`;
     const v = (id, label, value, unit, method) => ({ id, label, value, unit, method, source: src, inputs: used, assumptions });
     const values = [];

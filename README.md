@@ -70,7 +70,7 @@ Los datos de la DGA se descargan solos: `stations` lista las estaciones pluviom�
 
 ## Estado
 
-Harness hidráulico, contrato v0.7.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla) y `bridge` (puente). Lo que sigue es la memoria hidráulica.
+Harness hidráulico, contrato v0.7.1: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla) y `bridge` (puente). Lo que sigue es la memoria hidráulica.
 
 ## Licencia
 

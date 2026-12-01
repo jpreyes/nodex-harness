@@ -84,10 +84,12 @@ export const psiOf = (gammaMix) => (gammaMix == null || gammaMix <= 1 ? 1 : inte
 
 /**
  * Strips of a section at a water level: width, area, hydraulic radius (Ωj/Bj) and unit flow qj by
- * ec. 3.707.405(2).6 with a single n.
+ * ec. 3.707.405(2).6. That equation assumes one n; with `nAt` (n at a station) each strip is
+ * weighted by its own conveyance Ωj·Rj^(2/3)/nj, which reduces to (2).6 when n is uniform.
  * @param {{ s: number, z: number }[]} pts @param {number} wse @param {number} Q @param {number} [nStrips]
+ * @param {(s: number) => number} [nAt]
  */
-export function strips(pts, wse, Q, nStrips = 12) {
+export function strips(pts, wse, Q, nStrips = 12, nAt = () => 1) {
   const wet = [];
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
@@ -109,7 +111,7 @@ export function strips(pts, wse, Q, nStrips = 12) {
   }
   const Atot = out.reduce((a, x) => a + x.A, 0);
   const Rtot = Atot / (sR - sL); // R ≈ Ω/B for the whole wetted width, consistent with Rj = Ωj/Bj
-  for (const x of out) { const R = x.A / x.B; x.q = x.A > 0 ? (1 / x.B) * (x.A / Atot) * (R / Rtot) ** (2 / 3) * Q : 0; }
+  for (const x of out) { const R = x.A / x.B; x.n = nAt(x.sMid); x.q = x.A > 0 ? (1 / x.B) * (x.A / Atot) * (R / Rtot) ** (2 / 3) * (1 / x.n) * Q : 0; }
   // normalise so that Σ qj·Bj = Q exactly (the (R/R)^(2/3) weighting does not add up to 1 by itself)
   const sum = out.reduce((a, x) => a + x.q * x.B, 0);
   for (const x of out) x.q *= Q / sum;

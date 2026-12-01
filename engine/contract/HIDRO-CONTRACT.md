@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.7.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.7.1** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.7.0",
+  "contractVersion": "0.7.1",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -71,7 +71,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
   "finishedAt": "2026-12-01T15:30:00.020Z",
   "inputs":  [{ "role": "case", "file": "case.snapshot.json", "sha256": "…", "source": "/ruta/al/canal.hidro.json" }],
   "outputs": [{ "role": "result", "file": "result.json", "sha256": "…" }],
-  "externals": { "koiFlow": { "commit": "3afd47e…", "pinned": "3afd47e…", "matchesPin": true } },
+  "externals": { "koiFlow": { "commit": "c841438…", "pinned": "c841438…", "matchesPin": true } },
   // las ops que usan Python agregan "python": { "version", "packages" }
   "error": null
 }
@@ -298,7 +298,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
       { "station": 200, "pts": [ … ], "bridge": true },
       { "station": 400, "pts": [ … ] }
     ],
-    "n": 0.035,
+    "n": { "left": 0.05, "channel": 0.035, "right": 0.05 },
     "lowChord_m": 104.5, "deckTop_m": 105.6, "deckLength_m": 60,
     "piers": [{ "s": 45, "width_m": 1.2, "length_m": 6, "shape": "rectangular_redondeado", "skew_deg": 0 }],
     "abutments": [{ "side": "left", "length_m": 8, "type": "talud_1.5_1", "skew_deg": 90 }],
@@ -310,7 +310,8 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 ```
 
 - **Caudales:** de la corrida `design_flow` adoptada, con el T de diseño y de verificación de puentes de la Tabla 3.702.2.B (200/300 en carreteras, 100/150 en caminos). Sin corrida, `Q` a mano (`flows_manual`).
-- **Eje hidráulico:** flujo permanente 1D por paso estándar, con pérdidas por fricción, contracción (`Cc`, por defecto 0,1) y expansión (`Ce`, 0,3), del módulo `remanso.js` de koi-flow. Las secciones van ordenadas con la estación creciendo hacia aguas abajo; una es la del puente. Las pilas se restan de esa sección como bloques sólidos (método de energía). Si el agua alcanza el bajo viga, la cota aguas arriba sale de la rutina de presión y vertedero de koi-flow (`puente_presion.js`). Borde aguas abajo: `downstream.wse_m`, o altura normal con la pendiente media del lecho. Un solo n para el tramo (`single_n`).
+- **Rugosidad:** `n` es un número (un n por sección) o `{ left, channel, right }`; en ese caso cada sección lleva `banks: [s_izq, s_der]` (bordes del cauce) y la conducción se subdivide como en el 1D de HEC-RAS: K = ΣKᵢ, Sf = (Q/K)², carga de velocidad α·V²/2g. Una sección puede traer su propio `n`. `result.cases[].split` trae el reparto de Q y la velocidad por subsección en el puente. Las franjas de socavación general usan el n de cada franja (con n uniforme es la ec. 3.707.405(2).6).
+- **Eje hidráulico:** flujo permanente 1D por paso estándar, con pérdidas por fricción, contracción (`Cc`, por defecto 0,1) y expansión (`Ce`, 0,3), del módulo `remanso.js` de koi-flow. Las secciones van ordenadas con la estación creciendo hacia aguas abajo; una es la del puente. Las pilas se restan de esa sección como bloques sólidos (método de energía). Si el agua alcanza el bajo viga, la cota aguas arriba sale de la rutina de presión y vertedero de koi-flow (`puente_presion.js`). Borde aguas abajo: `downstream.wse_m`, o altura normal con la pendiente media del lecho. Con un n único por sección se marca `single_n`.
 - **Revancha** (`result.checks`): bajo viga − nivel de agua ≥ 1,0 m con el caudal de diseño (nota 3 de la Tabla 3.702.2.B) y ≥ 0,30 m con el de verificación (nota 4).
 - **Socavación con el mismo T** (nota 1), en la sección del puente, con el lecho en aguas claras y transporte incipiente (la condición más desfavorable, 3.707.401):
   - **General**, por franjas de igual ancho con el caudal unitario de la ec. 3.707.405(2).6: Lischtvan-Lebediev (ec. 3.707.405(2).7 granular, (2).8 cohesivo; β, X y ψ de las Tablas 3.707.405.A–C) y Neill (ecs. 3.707.405(2).4 y (2).5; no aplica a lechos cohesivos). El MC advierte que Neill da más y que pueden usarse valores intermedios.
@@ -370,6 +371,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.7.1** (2026-12-01): `bridge` acepta n por subsección (`{ left, channel, right }` con `sections[].banks`); koi-flow fijado en `c841438`, que agrega la rugosidad compuesta al remanso.
 - **0.7.0** (2026-12-01): op `bridge` (eje 1D con presión y vertedero, revancha, socavación general, en pilas y en estribos). Tablas de 3.707.4 en `engine/data/mc-v3-2019.json`.
 - **0.6.0** (2026-12-01): op `culvert` (HDS-5 según MC-V3 3.703.3, verificaciones de He, velocidad, diámetro mínimo y clase; caudales desde una corrida `design_flow` adoptada). Tablas de 3.703 en `engine/data/mc-v3-2019.json`.
 - **0.5.0** (2026-12-01): op `design_flow` (Tc, Racional, hidrograma unitario sintético Linsley, contraste Verni-King y DGA-AC; cuenca desde una corrida adoptada).
