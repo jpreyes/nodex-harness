@@ -106,7 +106,7 @@ export default {
       v("channel_slope_ts", "Pendiente equivalente del cauce", m.channel_slope_ts, "m/m",
         m.channel_flats?.length ? "Taylor–Schwarz en 10 tramos de igual longitud, sin los tramos a cota constante del DEM (embalses, tranques, depresiones rellenadas)" : "Taylor–Schwarz en 10 tramos de igual longitud"),
       ...(m.channel_flats?.length ? [
-        v("channel_flat_length", "Longitud del cauce a cota constante", m.channel_flats.reduce((a, f) => a + f.length_km, 0), "km", `tramos planos de ${300} m o más en el perfil del DEM condicionado (${m.channel_flats.map((f) => `cota ${f.z.toFixed(1)} m`).join("; ")})`),
+        v("channel_flat_length", "Longitud del cauce a cota constante", m.channel_flats.reduce((a, f) => a + f.length_km, 0), "km", `tramos planos de 300 m o más en el perfil del DEM condicionado (${m.channel_flats.map((f) => `cota ${f.z.toFixed(1).replace(".", ",")} m`).join("; ")})`),
         v("channel_slope_ts_all", "Pendiente equivalente con los tramos planos", m.channel_slope_ts_all, "m/m", "Taylor–Schwarz en 10 tramos sobre el perfil completo (referencia)"),
       ] : []),
       v("centroid_channel_length", "Longitud al centro de gravedad", m.centroid_channel_length_km, "km", "distancia por el cauce desde el exutorio hasta el punto del cauce más cercano al centroide"),

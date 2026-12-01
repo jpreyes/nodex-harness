@@ -127,3 +127,10 @@ print(json.dumps({"uni_runs": flat_runs(cum, uni), "uni_ts": taylor_schwarz(cum,
   assert.ok(o.ts > 0.04 && o.ts <= o.drop / o.len, `TS without the pond ${o.ts}`);
   assert.ok(o.ts_all < 0.005, `TS with the pond collapses: ${o.ts_all}`);
 });
+
+test("the Python worker answers in UTF-8 (accents and symbols reach the run intact)", { skip }, async () => {
+  const { d, g } = valley("--no-north-ridge");
+  const out = await run("watershed", writeCase(d, wsCase(g)));
+  assert.equal(out.ok, false);
+  assert.match(out.error.message, /está truncada/, "the message comes from watershed.py");
+});

@@ -587,9 +587,10 @@ def run(req):
     fl = mo["channel_flats"]
     tot = sum(f["length_km"] for f in fl)
     if fl and tot >= FLAT_FLAG_SHARE * mo["channel_length_km"]:
-        where = "; ".join(f"{f['length_km']:.1f} km a cota {f['z']:.1f} m, entre {f['from_km']:.1f} y {f['to_km']:.1f} km del exutorio" for f in fl)
+        dec = lambda x: f"{x:.1f}".replace(".", ",")
+        where = "; ".join(f"{dec(f['length_km'])} km a cota {dec(f['z'])} m, entre {dec(f['from_km'])} y {dec(f['to_km'])} km del exutorio" for f in fl)
         flags.append({"code": "channel_flat_reach",
-                      "message": f"el cauce principal cruza {tot:.1f} km a cota constante ({where}): el DEM aplana embalses, tranques y lagos, "
+                      "message": f"el cauce principal cruza {dec(tot)} km a cota constante ({where}): el DEM aplana embalses, tranques y lagos, "
                                  "y el relleno deja planas las depresiones. La pendiente equivalente (Taylor–Schwarz) se calcula sin esos tramos; "
                                  "revise si hay un embalse o tranque en el cauce, que además lamina la crecida"})
     if mo["nodata_cells"]:
@@ -663,6 +664,10 @@ def clean(v):
 
 
 def main():
+    # the engine speaks UTF-8 JSON on both pipes; Windows defaults the console pipes to cp1252
+    # (and -I ignores PYTHONIOENCODING), which garbled ©, ó and – in the DEM attribution and messages
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     try:
         req = json.loads(sys.stdin.read())
         out = run(req)
