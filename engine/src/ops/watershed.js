@@ -100,6 +100,8 @@ export default {
       v("z_max", "Cota máxima", m.z_max, "m", "máximo del DEM sin condicionar en la cuenca"),
       v("z_mean", "Cota media", m.z_mean, "m", "promedio del DEM sin condicionar en la cuenca"),
       v("slope_mean", "Pendiente media de la cuenca", m.slope_mean, "m/m", "promedio de la pendiente por celda (diferencias centrales)"),
+      ...(m.hypsometric_integral != null ? [v("hypsometric_integral", "Integral hipsométrica", m.hypsometric_integral, "-",
+        "(cota media − cota mínima) / (cota máxima − cota mínima), DEM sin condicionar (Strahler); la curva hipsométrica completa va en result.hypsometry")] : []),
       v("channel_length", "Longitud del cauce principal", m.channel_length_km, "km", "recorrido de flujo D8 más largo, desde la divisoria hasta el exutorio"),
       v("channel_drop", "Desnivel del cauce principal", m.channel_drop_m, "m", "cota inicial − cota del exutorio, sobre el DEM condicionado"),
       v("channel_slope", "Pendiente media del cauce", m.channel_slope, "m/m", "desnivel / longitud"),
@@ -127,6 +129,14 @@ export default {
       values,
       warnings: r.flags.map((f) => f.message),
       outlet: r.outlet,
+      hypsometry: r.hypsometry ? {
+        ...r.hypsometry,
+        method: "curva hipsométrica sobre el DEM sin condicionar: área de la cuenca bajo cada una de las cotas, equiespaciadas entre la mínima y la máxima; " +
+          "para la parte de la cuenca bajo cada cota, el recorrido de flujo D8 más largo (channel_length_km), la distancia por ese cauce hasta el punto más cercano a su centroide " +
+          "(centroid_channel_length_km), su desnivel sobre el DEM condicionado (channel_drop_m), la pendiente media por celda y la cota media",
+        use: "área pluvial bajo la línea de nieves y morfometría de la cuenca pluvial (DGA 1995 §2.1 y §2.2), que lee design_flow",
+        source: SRC,
+      } : null,
       dem: r.dem,
       comparison: r.comparison,
       seconds: r.seconds,

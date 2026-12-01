@@ -340,15 +340,10 @@ def flow_distance(rt, m, outlet):
     return out
 
 
-def longest_path(rt, catch, outlet, select=None):
-    """Longest D8 flow path to the outlet, starting in `select` (default: the whole catchment):
-    list of (r, c) from the divide down."""
-    dist = flow_distance(rt, catch, outlet)
-    if select is not None:
-        dist = np.where(select, dist, -1.0)
-    start = np.unravel_index(int(np.argmax(dist)), dist.shape)
+def trace_down(rt, start, outlet, limit):
+    """D8 path from `start` down to the outlet: list of (r, c)."""
     path, cur = [tuple(map(int, start))], tuple(map(int, start))
-    for _ in range(catch.size):
+    for _ in range(limit):
         if cur == outlet:
             break
         nxt = rt.down(*cur)
@@ -357,6 +352,81 @@ def longest_path(rt, catch, outlet, select=None):
         path.append(nxt)
         cur = nxt
     return path
+
+
+def path_cum(path, res):
+    """Cumulative length (m) along a D8 path."""
+    cum = [0.0]
+    for (r1, c1), (r2, c2) in zip(path, path[1:]):
+        cum.append(cum[-1] + res * (math.sqrt(2) if (r1 != r2 and c1 != c2) else 1.0))
+    return cum
+
+
+def longest_path(rt, catch, outlet, select=None, dist=None):
+    """Longest D8 flow path to the outlet, starting in `select` (default: the whole catchment):
+    list of (r, c) from the divide down."""
+    if dist is None:
+        dist = flow_distance(rt, catch, outlet)
+    if select is not None:
+        dist = np.where(select, dist, -1.0)
+    start = np.unravel_index(int(np.argmax(dist)), dist.shape)
+    return trace_down(rt, start, outlet, catch.size)
+
+
+HYPSO_LEVELS = 50  # intervals of the hypsometric curve: 51 elevations from z_min to z_max
+
+
+def hypsometry(rt, m, outlet, dist, area_km2, slope):
+    """Hypsometric curve on the unconditioned DEM: basin area below each of HYPSO_LEVELS + 1 equally
+    spaced elevations, and the morphometry of the part of the basin below each one — the pluvial
+    basin under a snow line at that elevation, whose parameters the DGA (1995, §2.1) asks for the
+    pluvial floods: longest flow path, length to its centroid, drop, mean slope and mean elevation.
+    `dist` is the D8 flow distance to the outlet (-1 where the path leaves the catchment)."""
+    valid = m & (rt.raw != NODATA)
+    rows, cols = np.nonzero(valid)
+    if rows.size == 0:
+        return None
+    z = rt.raw[rows, cols]
+    order = np.argsort(z, kind="stable")
+    rows, cols, z = rows[order], cols[order], z[order]
+    d = dist[rows, cols]
+    s = slope[rows, cols]
+    s_ok = np.isfinite(s)
+    cell_km2 = area_km2 / z.size  # the curve ends at the basin area (the polygon's, in boundary mode)
+    levels = np.linspace(float(z[0]), float(z[-1]), HYPSO_LEVELS + 1)
+    counts = np.searchsorted(z, levels, side="right")
+    run_max = np.maximum.accumulate(d)          # longest flow distance among the cells sorted so far
+    idx = np.arange(d.size)
+    best = np.maximum.accumulate(np.where(d == run_max, idx, 0))
+    c_r, c_c, c_z = np.cumsum(rows), np.cumsum(cols), np.cumsum(z)
+    c_s, c_n = np.cumsum(np.where(s_ok, s, 0.0)), np.cumsum(s_ok)
+    z_out = float(rt.filled[outlet])
+    out = {k: [] for k in ("z_m", "area_below_km2", "channel_length_km", "centroid_channel_length_km",
+                           "channel_drop_m", "slope_mean", "z_mean_m")}
+    for lev, n in zip(levels, counts):
+        k = int(n) - 1
+        out["z_m"].append(round(float(lev), 2))
+        out["area_below_km2"].append(round(float(n * cell_km2), 5))
+        out["z_mean_m"].append(round(float(c_z[k] / n), 2))
+        out["slope_mean"].append(round(float(c_s[k] / c_n[k]), 5) if c_n[k] else None)
+        j = int(best[k])
+        if d[j] < 0:
+            out["channel_length_km"].append(None)
+            out["centroid_channel_length_km"].append(None)
+            out["channel_drop_m"].append(None)
+            continue
+        path = trace_down(rt, (rows[j], cols[j]), outlet, m.size)
+        cum = path_cum(path, rt.res)
+        L = cum[-1]
+        cx = rt.tr.c + (c_c[k] / n + 0.5) * rt.tr.a
+        cy = rt.tr.f + (c_r[k] / n + 0.5) * rt.tr.e
+        pts = [rt.xy(r, c) for r, c in path]
+        i = int(np.argmin([(x - cx) ** 2 + (y - cy) ** 2 for x, y in pts]))
+        out["channel_length_km"].append(round(L / 1000, 5))
+        out["centroid_channel_length_km"].append(round((L - cum[i]) / 1000, 5))
+        out["channel_drop_m"].append(round(float(rt.filled[path[0]]) - z_out, 2))
+    out["levels"] = len(levels)
+    return out
 
 
 FLAT_RUN_M = 300.0   # a channel at one constant elevation this long is a water body or a filled depression
@@ -426,11 +496,12 @@ def morphometry(rt, m, outlet, poly_override=None, catch=None):
         area_km2 = n * cell / 1e6
     perim_km = poly_present.length / 1000
 
-    path = longest_path(rt, m, outlet) if catch is None else longest_path(rt, catch, outlet, select=m & catch)
+    dist = flow_distance(rt, m if catch is None else catch, outlet)
+    if catch is not None:
+        dist = np.where(m & catch, dist, -1.0)
+    path = longest_path(rt, m if catch is None else catch, outlet, dist=dist)
     pts = [rt.xy(r, c) for r, c in path]
-    cum = [0.0]
-    for (r1, c1), (r2, c2) in zip(path, path[1:]):
-        cum.append(cum[-1] + res * (math.sqrt(2) if (r1 != r2 and c1 != c2) else 1.0))
+    cum = path_cum(path, res)
     zp = [float(rt.filled[r, c]) for r, c in path]
     L = cum[-1]
     flats = flat_runs(cum, zp)
@@ -442,8 +513,11 @@ def morphometry(rt, m, outlet, poly_override=None, catch=None):
     cy = rt.tr.f + (rows.mean() + 0.5) * rt.tr.e
     j = int(np.argmin([(x - cx) ** 2 + (y - cy) ** 2 for x, y in pts]))
     depressions = float(np.mean((rt.filled[valid] - rt.raw[valid]) > 0.05)) if valid.any() else 0.0
+    zmin, zmax = (float(z.min()), float(z.max())) if z.size else (None, None)
 
     return {
+        "hypsometry": hypsometry(rt, m, outlet, dist, area_km2, slope),
+        "hypsometric_integral": (float(z.mean()) - zmin) / (zmax - zmin) if z.size and zmax > zmin else None,
         "area_km2": area_km2, "cells": n, "perimeter_km": perim_km,
         "compactness": 0.28209479 * perim_km / math.sqrt(area_km2) if area_km2 > 0 else None,
         "z_outlet": float(rt.raw[outlet]) if rt.raw[outlet] != NODATA else None,
@@ -617,13 +691,14 @@ def run(req):
           "geometry": {"type": "Point", "coordinates": [c["lon"], c["lat"]]}} for c in cand_out]
 
     b = bounds
-    metrics = {k2: v for k2, v in mo.items() if k2 not in ("channel_xy", "poly_present", "poly_exact", "centroid_xy")}
+    metrics = {k2: v for k2, v in mo.items() if k2 not in ("channel_xy", "poly_present", "poly_exact", "centroid_xy", "hypsometry")}
     metrics.update({"centroid_lon": clon, "centroid_lat": clat, "outlet_lon": olon, "outlet_lat": olat,
                     "snap_distance_m": math.hypot(ox - x, oy - y)})
     return {
         "ok": True,
         "mode": "boundary" if boundary is not None else "delineated",
         "metrics": metrics,
+        "hypsometry": mo["hypsometry"],
         "flags": flags,
         "comparison": comparison,
         "outlet": {"click": {"lon": lon, "lat": lat}, "lon": olon, "lat": olat, "pick": pick, "radius_m": radius,
