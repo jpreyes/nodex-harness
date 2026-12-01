@@ -192,3 +192,26 @@ test("export_koi: the adopted runs become a koi-flow project that koi-flow's own
   assert.equal(proyecto.puntos[0].contexto.resultados.nxh_bridge.runId, br.runId);
   assert.ok(out.result.flags.some((x) => x.code === "no_basin"));
 });
+
+test("report: a basin imported as a polygon (boundary mode) is described as such, with the DEM catchment as contrast", async () => {
+  const d = tmp();
+  const c = { contract: "hidro/0.1", name: "Puente con cuenca dibujada", structure: { type: "bridge", roadCategory: "collector" },
+    inputs: { watershed: { boundary: "cuenca.geojson" }, bridge: bridgeInputs() } };
+  const ws = fakeRun(d, "watershed", { quality: "verify", flags: [{ code: "boundary_mismatch", message: "IoU 0,65" }],
+    values: [{ id: "area", label: "Área de la cuenca", value: 120, unit: "km2", method: "área del polígono importado, en UTM", source: "x" },
+      { id: "outlet_lat", value: -40.5 }, { id: "outlet_lon", value: -73.1 }, { id: "snap_distance", value: 12 }],
+    dem: { name: "Copernicus DEM GLO-30", resolution_m: 30, crs: "EPSG:32718" }, comparison: { dem_area_km2: 96, iou: 0.65, area_diff: -0.2 } }, c);
+  const df = designFlow(d, ws, c);
+  c.adopted = { watershed: { runId: ws, justification: "polígono del estudio" }, design_flow: { runId: df, justification: "HU" } };
+  const p = writeCase(d, c);
+  const br = await run("bridge", p);
+  c.adopted.bridge = { runId: br.runId, justification: "cumple" };
+  writeCase(d, c);
+  const out = await run("report", p);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const xml = docOf(out)["word/document.xml"].toString("utf8");
+  assert.ok(xml.includes("La cuenca es el polígono importado «cuenca.geojson»"), "boundary mode is named");
+  assert.ok(!xml.includes("La cuenca se delimitó sobre"), "the basin was not delineated");
+  assert.ok(xml.includes("96,00 km²") && xml.includes("IoU 0,65"), "the DEM catchment as contrast");
+  assert.ok(xml.includes("Períodos de retorno: 100 y 150 años"));
+});

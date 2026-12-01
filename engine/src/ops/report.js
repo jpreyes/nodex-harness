@@ -60,6 +60,8 @@ export function fmt(v, unit, d) {
   return s.startsWith("-") ? `−${s.slice(1)}` : s;
 }
 const fmtU = (v, unit, d) => `${fmt(v, unit, d)} ${unitText(unit)}`.replace(/ —$/, "");
+/** "a, b y c" */
+const listEs = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`);
 const dateEs = (iso) => new Date(iso).toLocaleDateString("es-CL", { year: "numeric", month: "long", day: "numeric", timeZone: "America/Santiago" });
 
 // ------------------------------------------------------------------ chain
@@ -140,9 +142,17 @@ function chapterWatershed(d, r, caseData) {
   const res = r.result, v = Object.fromEntries(res.values.map((x) => [x.id, x]));
   d.h(1, "Cuenca aportante", { pageBreak: true });
   d.h(2, "Delimitación");
-  d.p(`La cuenca se delimitó sobre el modelo de elevación ${res.dem?.name ?? "—"}, con celdas de ${res.dem?.resolution_m ?? "—"} m en ${res.dem?.crs ?? "—"}, ` +
-    `por direcciones de flujo D8 tras rellenar pozos y depresiones. El exutorio adoptado está en ${fmt(v.outlet_lat?.value, "°")}° de latitud y ${fmt(v.outlet_lon?.value, "°")}° de longitud, ` +
-    `a ${fmt(v.snap_distance?.value, "m", 0)} m del punto pedido.${caseData.site?.label ? ` Sitio: ${caseData.site.label}.` : ""}`);
+  const dem = `el modelo de elevación ${res.dem?.name ?? "—"}, con celdas de ${res.dem?.resolution_m ?? "—"} m en ${res.dem?.crs ?? "—"}`;
+  const outletText = `El exutorio adoptado está en ${fmt(v.outlet_lat?.value, "°")}° de latitud y ${fmt(v.outlet_lon?.value, "°")}° de longitud, ` +
+    `a ${fmt(v.snap_distance?.value, "m", 0)} m del punto pedido.${caseData.site?.label ? ` Sitio: ${caseData.site.label}.` : ""}`;
+  const cmp = res.comparison;
+  if (cmp) { // boundary mode: the basin is the imported polygon, not the DEM's
+    const imported = r.snapshot?.inputs?.watershed?.boundary;
+    d.p(`La cuenca es el polígono importado${imported ? ` «${imported}»` : ""}: el área y el perímetro son los del polígono, y ${dem} da dentro de él las cotas, ` +
+      `las pendientes y el cauce principal (direcciones de flujo D8 tras rellenar pozos y depresiones). ${outletText}`);
+    d.p(`Como contraste, la cuenca que el DEM delinea en el mismo exutorio tiene ${fmt(cmp.dem_area_km2, "km2")} km² (${cmp.area_diff != null ? `${fmt(100 * cmp.area_diff, "%", 0)} % respecto del polígono, ` : ""}` +
+      `IoU ${fmt(cmp.iou, "-", 2)} entre ambas).`);
+  } else d.p(`La cuenca se delimitó sobre ${dem}, por direcciones de flujo D8 tras rellenar pozos y depresiones. ${outletText}`);
   d.p(`El ingeniero adoptó esta cuenca con la justificación: «${r.adopted.justification}».`);
   const geo = r.files.find((f) => f.role === "basin" || /basin\.geojson$/.test(f.path));
   if (geo) {
@@ -185,7 +195,7 @@ function chapterDesignFlow(d, r) {
   d.h(2, "Método");
   const b = res.basin ?? {};
   d.p(`Cuenca de ${fmt(b.A, "km2")} km², cauce principal de ${fmt(b.L, "km")} km con pendiente media ${fmt(b.S, "m/m")} m/m` +
-    `${b.lat != null ? `, centroide en ${fmt(b.lat, "°", 2)}° de latitud` : ""}. Períodos de retorno: ${Ts.join(" y ")} años; fuente: ${res.T?.source ?? "Tabla 3.702.2.B"}.`);
+    `${b.lat != null ? `, centroide en ${fmt(b.lat, "°", 2)}° de latitud` : ""}. Períodos de retorno: ${listEs(Ts)} años; fuente: ${res.T?.source ?? "Tabla 3.702.2.B"}.`);
   const pl = res.pluvial;
   if (pl) {
     const sl = typeof pl.snowLine === "object" && pl.snowLine ? pl.snowLine : { m: pl.snowLine };
