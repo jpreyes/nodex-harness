@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.4.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.5.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.4.0",
+  "contractVersion": "0.5.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -90,8 +90,9 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `rainfall` | 0.3.0 | Ver §4.3 | Lluvia de diseño y curva IDF para los T de la obra: P24, P de 1 h y la tabla de intensidades de 5 min a 24 h |
 | `stations` | 0.4.0 | Ver §4.4 | Estaciones pluviométricas y fluviométricas DGA más cercanas al sitio, con distancia, período y años de registro |
 | `streamflow` | 0.4.0 | Ver §4.5 | Caudales máximos medios diarios de una estación fluviométrica DGA: serie por año hidrológico y análisis de frecuencia |
+| `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 
-Ops planificadas, todavía fuera del contrato: `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
+Ops planificadas, todavía fuera del contrato: `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
 
 ### 4.1 `watershed`
 
@@ -204,6 +205,38 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 - `result.station` (nombre, coordenadas, cuenca) y `result.frequency` (años, descartados, cuantiles de cada distribución, χ² y la procedencia de la serie).
 - **Alertas:** `short_record`, `distribution_suggested`, `explorer_rounded` (días tomados del Explorador, que redondea a 0,1 m³/s), `sources_disagree` (CR2 y el Explorador coinciden en menos del 95 % de los días comunes), `long_extrapolation` (T mayor que el doble del registro).
 
+### 4.6 `design_flow`
+
+```json
+"adopted": { "watershed": { "runId": "20261201T071102-da1e9a", "justification": "…" } },
+"inputs": {
+  "rainfall": { "idfStation": "Illapel", "dgaStation": "04900002" },
+  "design_flow": {
+    "tc": { "method": "giandotti" },
+    "CN": "dga_envelope",
+    "hydroZone": "I",
+    "C10": 0.30,
+    "dga": { "region": "IV-Choapa", "zone": "Kp" },
+    "basin": { "A_km2": 129, "L_km": 17, "Lg_km": 7.6, "S": 0.10, "H_m": 1794, "Hm_m": 695, "lat": -31.98 }
+  }
+}
+```
+
+- **Cuenca:** de una corrida `watershed` adoptada en `adopted.watershed` (se lee del almacén y se comprueban sus hashes): área, longitud del cauce, longitud al centroide (Lg), pendiente media del cauce (S), H = cota máxima − mínima, Hm = cota media − exutorio y latitud del centroide. Si no hay corrida, `basin` a mano (queda `basin_manual`).
+- **Lluvia:** la del caso (`inputs.rainfall`, igual que la op `rainfall`) y sus T.
+- **Tc:** las cuatro fórmulas de la Tabla 3.702.501.A, cada una con mínimo de 10 min (3.702.501). El ingeniero adopta una con `tc.method` o un valor con `tc.min`; si no, se usa la mediana y queda `tc_suggested`. **SCS:** la tabla declara L en km y S en m/m, pero con esas unidades la expresión da un Tc 25 veces menor que la fórmula SCS (1975). El coeficiente 258,7 = 100·3,2808^0,8 supone L en metros y S en %, y así se evalúa.
+- **CN:** valor del caso, o la relación regional de la DGA (1995) por la latitud del centroide: `"dga_envelope"` (ec. 3.24, por defecto, la que recomienda la DGA en §3.2.4) o `"dga_mean"` (ec. 3.23), con tope 98. No existe al norte de 25° S (`cn_unavailable`: sin CN no se calculan el Tc del SCS ni el hidrograma sintético).
+- **Selector por área** (MC-V3):
+  - A < 25 km²: **Racional** (3.702.5), Q = C(T)·i(Tc, T)·A/3,6. `C10` de las Tablas 3.702.503.A/B lo da el ingeniero; C se amplifica por 1,1 / 1,2 / 1,25 para T = 25 / 50 / 100 (interpolado en ln T; fuera de 10–100 años queda `C_outside_table`).
+  - 25 ≤ A ≤ 4.500 km²: **hidrograma unitario sintético tipo Linsley** (3.702.7; DGA 1995 §3.2.1, ecs. 3.6–3.14 por zona, Tabla 3.43). Procedimiento de los ejemplos de la DGA (§3.2.5): tormenta de intensidad constante y duración Tc, P(Tc, T) de la IDF, lluvia efectiva por curva número (ecs. 3.25–3.26), N = Tc/tu bloques (tu = tp/5,5), corrección de tp si tR sale de tu ± 10 %, hidrograma corregido a volumen unitario y superposición de los N hidrogramas.
+  - A > 4.500 km²: subdividir; ningún método gobierna (`basin_too_large`).
+- **Contraste** (3.702.6, nunca gobiernan): Verni-King modificada (`dga.region`) y DGA-AC (`dga.zone`), con los coeficientes de la DGA (1995) que trae koi-flow. Usan lluvia diaria: CF(T)·P10D, o P24/1,1 si la IDF es pluviográfica (`daily_from_p24`).
+- **Valores:** `tc_<fórmula>` y `tc` (min), `CN`, `q_<método>_T<T>` para cada método calculado y `q_design_T<T>` (el que gobierna). `result.methods` lleva, por método, su rol (`governs` o `contrast`), rango, fuente y los valores intermedios por T (P(Tc), Pe, tp, tB, qp, N, C, i). `result.governs` dice qué método gobierna y por qué.
+- **Alertas:** `tc_suggested`, `zone_from_latitude` (zona del hidrograma por la latitud, límites aproximados), `basin_manual`, `basin_unconfirmed`, `cn_unavailable`, `C_outside_table`, `hu_small_basin` (bajo 80 km², fuera del rango de ajuste del hidrograma sintético), `storm_shorter_than_tu`, `outside_method_region`, `basin_too_large`, `dga_ac_extrapolated`, `daily_from_p24`, `no_governing_method`, y las de la lluvia.
+- **El caudal de diseño lo adopta el ingeniero** en `adopted.design_flow`, con justificación. El resultado de esta op es la propuesta normada y sus contrastes.
+
+**Validación:** el hidrograma sintético reproduce los ejemplos de la DGA (1995): Pocuro en el Sifón −2 % y Chillán en Esperanza +4 % en el caudal peak, con CN y Pe exactos. También reproduce los parámetros del informe S17 (tp, tB y qp con diferencias bajo 1 %). Verni-King y DGA-AC dan el Q10 de Manflas en Vertedero de la Tabla 3.32 (2,2 m³/s).
+
 ## 5. Respuesta de `run`
 
 ```json
@@ -251,6 +284,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.5.0** (2026-12-01): op `design_flow` (Tc, Racional, hidrograma unitario sintético Linsley, contraste Verni-King y DGA-AC; cuenca desde una corrida adoptada).
 - **0.4.0** (2026-12-01): ops `stations` y `streamflow`; `rainfall.dgaStation`; descarga automática de datos DGA (CR2 + Explorador).
 - **0.3.0** (2026-12-01): ops `return_period` y `rainfall`; `result.tables`. Tablas del MC-V3 2019 en `engine/data/`.
 - **0.2.0** (2026-12-01): op `watershed`; archivos de resultado en `outputs`; externo Python. El formato del caso no cambia (`hidro/0.1`).

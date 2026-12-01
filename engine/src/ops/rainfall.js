@@ -32,6 +32,55 @@ function checkInputs(w) {
   return errs;
 }
 
+/**
+ * Design rainfall of the case (inputs.rainfall): the IDF of the site, the return periods and the
+ * provenance. Shared by the rainfall and design_flow ops.
+ * @param {any} caseData @param {string} casePath
+ */
+export async function siteRainfall(caseData, casePath) {
+  const w = caseData.inputs?.rainfall;
+  const errs = checkInputs(w);
+  if (errs.length) reject(errs);
+  let station;
+  try { station = stationName(w.idfStation); } catch (e) { reject([e.message]); }
+  const { Ts, source: tSource } = periodsForCase(caseData, w.T);
+
+  const flags = [];
+  const flag = (code, message) => { if (!flags.some((f) => f.code === code)) flags.push({ code, message }); };
+  let p10d = w.p10d_mm, frequency = null, p10dMethod = "dato del caso (inputs.rainfall.p10d_mm)", externals = {};
+  const minCompleteness = w.minCompleteness ?? 0.8;
+
+  if (w.dgaStation != null || w.daily != null || w.annualMax != null) {
+    let fit, source;
+    if (w.dgaStation != null) {
+      const s = await dailySeries("pr", bna(w.dgaStation));
+      fit = await analyzeDaily(s.rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
+      source = { dgaStation: s.code, hydrologicalYear: "abril–marzo", minCompleteness, ...s.provenance };
+      externals = { dga: { pr: { [s.code]: s.provenance } } };
+      if (s.provenance.overlap.agreement != null && s.provenance.overlap.agreement < 0.95) {
+        flag("sources_disagree", `CR2 y el Explorador coinciden solo en ${(s.provenance.overlap.agreement * 100).toFixed(0)} % de los ${s.provenance.overlap.days} días comunes: revise la serie`);
+      }
+    } else if (w.daily != null) {
+      const p = isAbsolute(w.daily) ? w.daily : resolve(dirname(casePath), w.daily);
+      if (!existsSync(p)) reject([`daily: file not found: ${w.daily}`]);
+      fit = await analyzeDaily(parseDaily(readFileSync(p, "utf8")).rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
+      source = { daily: w.daily, hydrologicalYear: "abril–marzo", minCompleteness };
+    } else {
+      fit = await fitAnnualMax(Object.values(w.annualMax), { distribution: w.distribution, Ts: [10] });
+      source = { annualMax: true };
+      flag("completeness_unknown", "máximos anuales entregados ya calculados: no se puede verificar el año hidrológico ni la completitud de cada año");
+    }
+    for (const f of fit.flags) flag(f.code, f.message);
+    p10d = fit.quantile(10);
+    p10dMethod = `análisis de frecuencia de ${fit.n} máximos anuales de lluvia diaria, distribución ${fit.distribution} (koi-flow js/koi/hidro/frecuencia.js)`;
+    frequency = { source, ...frequencyView(fit) };
+  }
+
+  const idf = makeIdf({ station, p10d });
+  const mode = idf.pluviometric ? "pluviometric" : "pluviographic";
+  return { w, station, idf, mode, Ts, tSource, flags, flag, frequency, externals, p10d, p10dMethod };
+}
+
 export default {
   name: "rainfall",
   summary: "Lluvia de diseño e IDF (MC-V3 3.702.4): tabla pluviográfica o P10D de una estación DGA descargada (año hidrológico y completitud); Bell bajo 1 h.",
@@ -39,46 +88,7 @@ export default {
 
   /** @param {{ caseData: any, casePath: string }} ctx */
   async run({ caseData, casePath }) {
-    const w = caseData.inputs?.rainfall;
-    const errs = checkInputs(w);
-    if (errs.length) reject(errs);
-    let station;
-    try { station = stationName(w.idfStation); } catch (e) { reject([e.message]); }
-    const { Ts, source: tSource } = periodsForCase(caseData, w.T);
-
-    const flags = [];
-    const flag = (code, message) => { if (!flags.some((f) => f.code === code)) flags.push({ code, message }); };
-    let p10d = w.p10d_mm, frequency = null, p10dMethod = "dato del caso (inputs.rainfall.p10d_mm)", externals = {};
-    const minCompleteness = w.minCompleteness ?? 0.8;
-
-    if (w.dgaStation != null || w.daily != null || w.annualMax != null) {
-      let fit, source;
-      if (w.dgaStation != null) {
-        const s = await dailySeries("pr", bna(w.dgaStation));
-        fit = await analyzeDaily(s.rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
-        source = { dgaStation: s.code, hydrologicalYear: "abril–marzo", minCompleteness, ...s.provenance };
-        externals = { dga: { pr: { [s.code]: s.provenance } } };
-        if (s.provenance.overlap.agreement != null && s.provenance.overlap.agreement < 0.95) {
-          flag("sources_disagree", `CR2 y el Explorador coinciden solo en ${(s.provenance.overlap.agreement * 100).toFixed(0)} % de los ${s.provenance.overlap.days} días comunes: revise la serie`);
-        }
-      } else if (w.daily != null) {
-        const p = isAbsolute(w.daily) ? w.daily : resolve(dirname(casePath), w.daily);
-        if (!existsSync(p)) reject([`daily: file not found: ${w.daily}`]);
-        fit = await analyzeDaily(parseDaily(readFileSync(p, "utf8")).rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
-        source = { daily: w.daily, hydrologicalYear: "abril–marzo", minCompleteness };
-      } else {
-        fit = await fitAnnualMax(Object.values(w.annualMax), { distribution: w.distribution, Ts: [10] });
-        source = { annualMax: true };
-        flag("completeness_unknown", "máximos anuales entregados ya calculados: no se puede verificar el año hidrológico ni la completitud de cada año");
-      }
-      for (const f of fit.flags) flag(f.code, f.message);
-      p10d = fit.quantile(10);
-      p10dMethod = `análisis de frecuencia de ${fit.n} máximos anuales de lluvia diaria, distribución ${fit.distribution} (koi-flow js/koi/hidro/frecuencia.js)`;
-      frequency = { source, ...frequencyView(fit) };
-    }
-
-    const idf = makeIdf({ station, p10d });
-    const mode = idf.pluviometric ? "pluviometric" : "pluviographic";
+    const { w, station, idf, mode, Ts, tSource, flags, flag, frequency, externals, p10d, p10dMethod } = await siteRainfall(caseData, casePath);
     const used = { idfStation: station, T: Ts, ...(idf.pluviometric ? { p10d_mm: p10d } : {}) };
     const assumptions = [
       `estación ${station} representativa del sitio (3.702.402: zona próxima y de clima similar), elegida por el ingeniero`,

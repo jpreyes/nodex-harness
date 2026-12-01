@@ -46,6 +46,8 @@ node cli/nxh.js run stations examples/puente-pupio.hidro.json
 node cli/nxh.js run streamflow examples/puente-pupio.hidro.json
 ```
 
+Para el caudal de diseño, el ingeniero adopta la cuenca en el caso (`adopted.watershed` con el `runId` de la corrida de cuenca y una justificación) y corre `design_flow`. La op aplica el método que el MC-V3 asigna según el área (Racional bajo 25 km², hidrograma unitario sintético tipo Linsley entre 25 y 4.500 km²), calcula el Tc con las cuatro fórmulas de la Tabla 3.702.501.A y muestra Verni-King y DGA-AC como contraste. El caudal de diseño lo adopta el ingeniero.
+
 La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
 
 `return_period` lee la Tabla 3.702.2.B según el tipo de obra y la categoría de ruta. `rainfall` entrega la lluvia de diseño y la curva IDF con las tablas de 3.702.4 del MC-V3 2019 (36 estaciones pluviográficas, coeficientes de duración y de frecuencia, Bell bajo 1 h), o desde una serie diaria de una estación pluviométrica, por año hidrológico y con filtro de completitud. Las tablas están en `engine/data/mc-v3-2019.json`, extraídas del PDF del Manual con `scripts/extract-mc-tables.py`. La edición 2025 del Manual todavía no está revisada.
@@ -64,7 +66,7 @@ Los datos de la DGA se descargan solos: `stations` lista las estaciones pluviom�
 
 ## Estado
 
-Harness hidráulico, contrato v0.4.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos). Lo que sigue es el caudal de diseño.
+Harness hidráulico, contrato v0.5.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) y `design_flow` (caudal de diseño). Lo que sigue es la alcantarilla.
 
 ## Licencia
 
