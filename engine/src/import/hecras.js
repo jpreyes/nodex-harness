@@ -6,7 +6,7 @@
 // River stations decrease downstream; our stations increase downstream and are rebuilt from the
 // main-channel reach lengths. What our model cannot represent is listed in `notes`.
 
-import { parseCrs, fromUtm, axisLength, perpendicularLine } from "../reach/geo.js";
+import { parseCrs, fromUtm, axisLength, perpendicularLine, stationOfLine } from "../reach/geo.js";
 
 const FW = 8;
 
@@ -374,15 +374,26 @@ export function hecrasReachCase(geomText, flowText, opts = {}) {
   const rch = geom.reaches.find((x) => (opts.river == null || x.river === opts.river) && (opts.reach == null || x.reach === opts.reach));
   const nodes = new Map(rch.nodes.map((n) => [n.rs, n]));
   const crs = opts.crs ? parseCrs(opts.crs) : null;
-  const toLL = (p) => fromUtm(p[0], p[1], crs);
   const hasGis = rch.nodes.some((n) => n.type === "xs" && n.cutLine?.length >= 2);
   const notes = [...r.notes];
+  // some models carry the GIS pairs as (northing, easting): every X beyond 1 000 km and every Y under it
+  const gisPts = [...(rch.xy ?? []), ...rch.nodes.flatMap((n) => n.cutLine ?? [])];
+  const swapped = !!crs && gisPts.length > 0 && gisPts.every((p) => p[0] > 1e6 && p[1] > 1e5 && p[1] < 1e6);
+  if (swapped) notes.push("las coordenadas GIS del modelo (Reach XY, líneas de corte) vienen como (norte, este): se intercambiaron X e Y");
+  const toLL = (p) => (swapped ? fromUtm(p[1], p[0], crs) : fromUtm(p[0], p[1], crs));
   if (hasGis && !crs) throw new Error("el modelo trae líneas de corte GIS: indique su sistema de coordenadas (crs, p. ej. EPSG:32719)");
   let axis = null;
   if (hasGis) {
     axis = rch.xy?.length >= 2 ? rch.xy.map(toLL)
       : rch.nodes.filter((n) => n.cutLine?.length >= 2).map((n) => { const a = n.cutLine[0], b = n.cutLine[n.cutLine.length - 1]; return toLL([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); });
     if (!(rch.xy?.length >= 2)) notes.push("el modelo no trae la línea del río (Reach XY): el eje pasa por el centro de las líneas de corte");
+    // the axis runs downstream: the cut lines' stations on it must grow with the model's stations (RS fall downstream)
+    const xs = r.caseData.inputs.bridge.sections.map((sec, k) => ({ sec, node: nodes.get(r.map[k].rs), kind: r.map[k].kind })).filter((x) => x.kind === "xs" && x.node?.cutLine?.length >= 2);
+    if (xs.length >= 2) {
+      const a = xs[0], b = xs[xs.length - 1];
+      const ta = stationOfLine(axis, a.node.cutLine.map(toLL)).station, tb = stationOfLine(axis, b.node.cutLine.map(toLL)).station;
+      if ((tb - ta) * (b.sec.station - a.sec.station) < 0) { axis = [...axis].reverse(); notes.push("la línea del río del modelo (Reach XY) va de aguas abajo a aguas arriba respecto de las estaciones: el eje se invirtió"); }
+    }
   } else {
     if (!Array.isArray(opts.axis) || opts.axis.length < 2) throw new Error("el modelo no trae líneas de corte GIS: dibuje primero el eje del tramo en el mapa (las secciones se ubican sobre él por su estación)");
     axis = opts.axis;
@@ -391,8 +402,19 @@ export function hecrasReachCase(geomText, flowText, opts = {}) {
   const L = axisLength(axis);
   const ids = new Set();
   const idOf = (rs, kind) => { let id = `${kind === "xs" ? "RS" : "BR"}${String(rs).replace(/[^A-Za-z0-9_.+-]/g, "")}`.slice(0, 32); while (ids.has(id)) id = `${id.slice(0, 30)}_${ids.size}`; ids.add(id); return id; };
-  const src = { file: opts.source?.geometry ?? null, ...(opts.source?.sha256 ? { sha256: opts.source.sha256 } : {}), ...(crs ? { crs: crs.label } : {}) };
+  const src = { file: opts.source?.geometry ?? null, ...(opts.source?.sha256 ? { sha256: opts.source.sha256 } : {}), ...(crs ? { crs: crs.label } : {}), ...(swapped ? { xySwapped: true } : {}) };
   let bridgeSection = null, offAxis = 0;
+  // with cut lines, a node without one (a bridge) goes where its model station falls between its neighbours' cut lines
+  const ref = hasGis ? r.caseData.inputs.bridge.sections.map((sec, k) => ({ sec, node: nodes.get(r.map[k].rs), kind: r.map[k].kind }))
+    .filter((x) => x.kind === "xs" && x.node?.cutLine?.length >= 2).map((x) => [x.sec.station, stationOfLine(axis, x.node.cutLine.map(toLL)).station]) : [];
+  const onAxis = (st) => {
+    if (ref.length < 2) return st;
+    let i = ref.findIndex((q) => q[0] >= st);
+    if (i < 0) return st + ref[ref.length - 1][1] - ref[ref.length - 1][0];
+    if (i === 0) return st + ref[0][1] - ref[0][0];
+    const [a, ta] = ref[i - 1], [b, tb] = ref[i];
+    return ta + ((st - a) / (b - a || 1)) * (tb - ta);
+  };
   const sections = r.caseData.inputs.bridge.sections.map((sec, k) => {
     const m = r.map[k];
     const node = nodes.get(m.rs);
@@ -403,8 +425,9 @@ export function hecrasReachCase(geomText, flowText, opts = {}) {
     if (m.kind === "xs" && node?.cutLine?.length >= 2) { line = node.cutLine.map(toLL); placed = "cut_line"; }
     else {
       const sc = sec.banks ? (sec.banks[0] + sec.banks[1]) / 2 : sec.pts.reduce((a, p) => (p.z < a.z ? p : a)).s;
-      if (sec.station > L) offAxis++;
-      line = perpendicularLine(axis, Math.min(sec.station, L), sMax - sMin, { shift: sc - (sMin + sMax) / 2 });
+      const at = onAxis(sec.station);
+      if (at > L) offAxis++;
+      line = perpendicularLine(axis, Math.min(Math.max(at, 0), L), sMax - sMin, { shift: sc - (sMin + sMax) / 2 });
       placed = "axis_station";
     }
     const { bridge: _b, ...rest } = sec;

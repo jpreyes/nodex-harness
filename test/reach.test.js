@@ -318,6 +318,18 @@ test("HEC-RAS: cut lines and the reach line go on the map; without GIS the secti
   assert.equal(r.caseData.inputs.bridge.sections, undefined);
   assert.deepEqual(reach.sections[0].provenance, { file: "modelo.g01", sha256: "ab", crs: "EPSG:32719", rs: "400", placed: "cut_line" });
   assert.throws(() => hecrasReachCase(text, null, {}), /sistema de coordenadas/);
+  // a model whose GIS pairs are (northing, easting) and whose reach line runs upstream: same placement, with notes
+  const swapped = text.replace(/(Reach XY= \d+\n|XS GIS Cut Line=\d+\n)(.*)\n/g, (m, head, line) => {
+    const v = line.match(/.{16}/g).map(Number), pairs = [];
+    for (let i = 0; i < v.length; i += 2) pairs.push([v[i + 1], v[i]]);
+    return `${head}${fw16((head.startsWith("Reach") ? pairs.reverse() : pairs).flat())}\n`;
+  });
+  const rs = hecrasReachCase(swapped, null, { crs: "EPSG:32719" });
+  assert.ok(rs.notes.some((n) => /intercambiaron X e Y/.test(n)) && rs.notes.some((n) => /el eje se invirtió/.test(n)), JSON.stringify(rs.notes));
+  const rsr = rs.caseData.inputs.reach;
+  assert.ok(rsr.axis.every((p, i) => Math.abs(p[0] - reach.axis[i][0]) < 1e-9 && Math.abs(p[1] - reach.axis[i][1]) < 1e-9));
+  assert.ok(rsr.sections.every((s, i) => s.line.every((p, k) => Math.abs(p[0] - reach.sections[i].line[k][0]) < 1e-9)));
+  assert.equal(rsr.sections[0].provenance.xySwapped, true);
   // the imported reach runs through the bridge op
   const d = tmp();
   const c = { ...r.caseData, structure: { type: "bridge", roadCategory: "collector" } };
