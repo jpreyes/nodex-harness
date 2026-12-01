@@ -1,0 +1,289 @@
+// HEC-RAS plain-text model import: geometry (*.g##) and steady flow (*.f##) files into the
+// `inputs.bridge` shape of the `bridge` op (HIDRO-CONTRACT §4.8).
+//
+// HEC-RAS stores numeric tables in fixed-width fields of 8 characters (values may run into each
+// other, e.g. "       0100.0001" is 0 and 100.0001), so tables are read by column, never by splitting on spaces.
+// River stations decrease downstream; our stations increase downstream and are rebuilt from the
+// main-channel reach lengths. What our model cannot represent is listed in `notes`.
+
+const FW = 8;
+
+/** Read `count` fixed-width numbers starting at line i. Returns { values, next }. */
+function readFixed(lines, i, count, perLine = 10) {
+  const values = [];
+  while (values.length < count && i < lines.length) {
+    const ln = lines[i++];
+    for (let k = 0; k < perLine && values.length < count; k++) {
+      const f = ln.slice(k * FW, (k + 1) * FW);
+      if (!f.length) break;
+      const t = f.trim();
+      values.push(t === "" ? null : Number(t));
+    }
+  }
+  return { values, next: i };
+}
+
+const csv = (s) => s.split(",").map((x) => x.trim());
+const numOr = (s, d = null) => (s == null || s.trim() === "" || !Number.isFinite(Number(s)) ? d : Number(s));
+const rsKey = (rs) => String(rs).trim().replace(/\*$/, "");
+
+/**
+ * Parse a HEC-RAS geometry file.
+ * @param {string} text
+ * @returns {{ title: string|null, reaches: { river: string, reach: string, nodes: any[] }[] }}
+ */
+export function parseGeometry(text) {
+  const lines = text.split(/\r?\n/);
+  const out = { title: null, reaches: [] };
+  let reach = null, node = null;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const kv = ln.match(/^([^=]+)=(.*)$/);
+    const key = kv ? kv[1].trim() : ln.trim(), val = kv ? kv[2] : "";
+    if (key === "Geom Title") out.title = val.trim();
+    else if (key === "River Reach") {
+      const [river, rch] = csv(val);
+      reach = { river, reach: rch, nodes: [] };
+      out.reaches.push(reach);
+      node = null;
+    } else if (key === "Type RM Length L Ch R") {
+      const [type, rs, l, ch, r] = csv(val);
+      const t = Number(type);
+      node = { type: t === 1 ? "xs" : t === 3 ? "bridge" : t === 2 ? "culvert" : t === 4 ? "multiple_opening" : t === 5 ? "inline_structure" : t === 6 ? "lateral_structure" : `type_${t}`,
+        rs: rsKey(rs), lengths: { lob: numOr(l), ch: numOr(ch), rob: numOr(r) } };
+      if (!reach) { reach = { river: "", reach: "", nodes: [] }; out.reaches.push(reach); }
+      reach.nodes.push(node);
+    } else if (!node) continue;
+    else if (key === "#Sta/Elev") {
+      const n = parseInt(val, 10);
+      const { values, next } = readFixed(lines, i + 1, 2 * n);
+      node.pts = [];
+      for (let k = 0; k < n; k++) node.pts.push({ s: values[2 * k], z: values[2 * k + 1] });
+      i = next - 1;
+    } else if (key === "#Mann") {
+      const n = parseInt(csv(val)[0], 10);
+      const { values, next } = readFixed(lines, i + 1, 3 * n, 9);
+      node.mann = [];
+      for (let k = 0; k < n; k++) node.mann.push({ s: values[3 * k], n: values[3 * k + 1] });
+      i = next - 1;
+    } else if (key === "Bank Sta") node.banks = csv(val).map(Number);
+    else if (key === "Exp/Cntr") { const [e, c] = csv(val).map(Number); node.expCntr = { exp: e, cntr: c }; }
+    else if (key === "#XS Ineff") {
+      const n = parseInt(csv(val)[0], 10);
+      const { values, next } = readFixed(lines, i + 1, 3 * n, 9);
+      node.ineffective = [];
+      for (let k = 0; k < n; k++) node.ineffective.push({ s0: values[3 * k], s1: values[3 * k + 1], elev: values[3 * k + 2] });
+      i = next - 1;
+      if ((lines[i + 1] ?? "").startsWith("Permanent Ineff=")) {
+        const flags = (lines[i + 2] ?? "").trim().split(/\s+/);
+        node.ineffective.forEach((a, k) => (a.permanent = flags[k] === "T"));
+        i += 2;
+      }
+    } else if (key === "#Block Obstruct") {
+      const n = parseInt(csv(val)[0], 10);
+      const { values, next } = readFixed(lines, i + 1, 3 * n, 9);
+      node.blocked = [];
+      for (let k = 0; k < n; k++) node.blocked.push({ s0: values[3 * k], s1: values[3 * k + 1], elev: values[3 * k + 2] });
+      i = next - 1;
+    } else if (key === "Levee") node.levee = val.trim();
+    else if (key.startsWith("Deck Dist Width WeirC")) {
+      const p = csv(lines[i + 1]);
+      const nUp = parseInt(p[4], 10), nDn = parseInt(p[5], 10);
+      let j = i + 2;
+      const rd = (n) => { const r = readFixed(lines, j, n); j = r.next; return r.values; };
+      const upS = rd(nUp), upHi = rd(nUp), upLo = rd(nUp), dnS = rd(nDn), dnHi = rd(nDn), dnLo = rd(nDn);
+      const prof = (s, hi, lo) => s.map((x, k) => ({ s: x, high: hi[k], low: lo[k] }));
+      node.deck = { dist: numOr(p[0], 0), width: numOr(p[1], 0), weirC: numOr(p[2]), skew: numOr(p[3], 0),
+        up: prof(upS, upHi, upLo), dn: nDn ? prof(dnS, dnHi, dnLo) : prof(upS, upHi, upLo) };
+      i = j - 1;
+    } else if (key === "Pier Skew, UpSta & Num, DnSta & Num") {
+      const p = csv(val);
+      const nUp = parseInt(p[2], 10), nDn = parseInt(p[4], 10);
+      let j = i + 1;
+      const rd = (n) => { const r = readFixed(lines, j, n); j = r.next; return r.values; };
+      const upW = rd(nUp), upZ = rd(nUp), dnW = rd(nDn), dnZ = rd(nDn);
+      (node.piers ??= []).push({ skew: numOr(p[0], 0), up: { s: numOr(p[1]), widths: upW, elevs: upZ }, dn: { s: numOr(p[3]), widths: dnW, elevs: dnZ } });
+      i = j - 1;
+    } else if (key === "BR Coef") node.brCoef = csv(val);
+  }
+  return out;
+}
+
+/**
+ * Parse a HEC-RAS steady flow file.
+ * @param {string} text
+ */
+export function parseFlow(text) {
+  const lines = text.split(/\r?\n/);
+  const out = { title: null, profiles: [], flows: [], boundaries: [] };
+  let nProf = 0, bc = null;
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([^=]+)=(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].trim(), val = kv[2];
+    if (key === "Flow Title") out.title = val.trim();
+    else if (key === "Number of Profiles") nProf = parseInt(val, 10);
+    else if (key === "Profile Names") out.profiles = csv(val);
+    else if (key === "River Rch & RM") {
+      const [river, reach, rs] = csv(val);
+      const { values, next } = readFixed(lines, i + 1, nProf || out.profiles.length);
+      out.flows.push({ river, reach, rs: rsKey(rs), q: values });
+      i = next - 1;
+    } else if (key === "Boundary for River Rch & Prof#") {
+      const [river, reach, prof] = csv(val);
+      bc = { river, reach, profile: parseInt(prof, 10), up: {}, dn: {} };
+      out.boundaries.push(bc);
+    } else if (bc && /^(Up|Dn) /.test(key)) {
+      const side = key.startsWith("Up") ? "up" : "dn", what = key.slice(3).trim();
+      const v = numOr(val);
+      if (what === "Type") bc[side].type = { 1: "known_ws", 2: "critical", 3: "normal_depth", 4: "rating_curve" }[v] ?? `type_${v}`;
+      else if (what === "Slope") bc[side].slope = v;
+      else if (what === "Known WS") bc[side].wse = v;
+    }
+  }
+  return out;
+}
+
+/** n by station breakpoints (HEC-RAS #Mann) in our terms: { left, channel, right } when it lines up with the banks. */
+function nOf(mann, banks, pts) {
+  const m = (mann ?? []).filter((x) => x.n != null && x.n > 0);
+  if (!m.length) return null;
+  const s0 = Math.min(...pts.map((p) => p.s));
+  if (m.length === 1) return m[0].n;
+  if (banks && m.length === 3 && Math.abs(m[0].s - s0) < 1e-6 && Math.abs(m[1].s - banks[0]) < 1e-6 && Math.abs(m[2].s - banks[1]) < 1e-6)
+    return { left: m[0].n, channel: m[1].n, right: m[2].n };
+  return m.map((x) => ({ s: x.s, n: x.n }));
+}
+
+/** Ground raised over blocked obstructions (they take area and conveyance out up to their elevation). */
+function applyBlocked(pts, blocked) {
+  let out = pts.map((p) => ({ ...p }));
+  for (const b of blocked ?? []) {
+    const zAt = (s) => { for (let i = 1; i < out.length; i++) if (s <= out[i].s) { const u = out[i - 1], v = out[i]; return u.z + ((s - u.s) / ((v.s - u.s) || 1)) * (v.z - u.z); } return out[out.length - 1].z; };
+    const inside = out.filter((q) => q.s > b.s0 && q.s < b.s1).map((q) => ({ s: q.s, z: Math.max(q.z, b.elev) }));
+    out = [...out.filter((q) => q.s < b.s0), { s: b.s0, z: zAt(b.s0) }, { s: b.s0 + 1e-6, z: Math.max(zAt(b.s0), b.elev) }, ...inside,
+      { s: b.s1 - 1e-6, z: Math.max(zAt(b.s1), b.elev) }, { s: b.s1, z: zAt(b.s1) }, ...out.filter((q) => q.s > b.s1)];
+  }
+  return out;
+}
+
+/** Ineffective flow areas in our terms: the left one touches the left end, the right one the right end. */
+function ineffOf(areas, pts, notes, name) {
+  if (!areas?.length) return null;
+  const sMin = Math.min(...pts.map((p) => p.s)), sMax = Math.max(...pts.map((p) => p.s));
+  const out = {};
+  for (const a of areas) {
+    if (a.s0 <= sMin + 1e-6) out.left = { s: a.s1, elev: a.elev };
+    else if (a.s1 >= sMax - 1e-6) out.right = { s: a.s0, elev: a.elev };
+    else notes.push(`${name}: ineffective area ${a.s0}–${a.s1} in the middle of the section is not imported`);
+  }
+  if (areas.some((a) => a.permanent)) notes.push(`${name}: permanent ineffective areas imported as normal ones (they turn effective above their elevation)`);
+  return out.left || out.right ? out : null;
+}
+
+/** Pier width at the deck's upstream face: the widest entry (HEC-RAS lets the width vary with elevation). */
+const pierOf = (p, length) => ({ s: p.up.s, width_m: Math.max(...p.up.widths.filter((w) => w != null)), ...(length ? { length_m: length } : {}), ...(p.skew ? { skew_deg: p.skew } : {}) });
+
+/**
+ * Build `inputs.bridge` from a parsed HEC-RAS geometry and steady flow.
+ * @param {ReturnType<typeof parseGeometry>} geom
+ * @param {ReturnType<typeof parseFlow>} [flow]
+ * @param {{ river?: string, reach?: string, profile?: string|number, bridge?: string|number }} [opts]
+ *   bridge: river station of the bridge to check (default the first one); the others in the reach go in as `otherBridge`.
+ * @returns {{ bridge: any, notes: string[], map: { rs: string, station: number, kind: string }[], profile: string|null }}
+ */
+export function toBridgeCase(geom, flow, opts = {}) {
+  const notes = [];
+  const reach = geom.reaches.find((r) => (opts.river == null || r.river === opts.river) && (opts.reach == null || r.reach === opts.reach));
+  if (!reach) throw new Error("hecras: reach not found in the geometry");
+  if (geom.reaches.length > 1) notes.push(`geometry has ${geom.reaches.length} reaches; only ${reach.river}/${reach.reach} is imported`);
+  const nodes = reach.nodes;
+  const bridges = nodes.filter((n) => n.type === "bridge");
+  if (!bridges.length) throw new Error("hecras: the reach has no bridge");
+  const main = opts.bridge != null ? bridges.find((b) => b.rs === rsKey(opts.bridge)) : bridges[0];
+  if (!main) throw new Error(`hecras: no bridge at RS ${opts.bridge} (bridges: ${bridges.map((b) => b.rs).join(", ")})`);
+  for (const n of nodes) if (n.type !== "xs" && n.type !== "bridge") notes.push(`RS ${n.rs}: ${n.type} is not imported`);
+
+  // stations from the main-channel lengths (HEC-RAS: length from each section to the next one downstream)
+  const sections = [], map = [];
+  let st = 0, lastXs = null, mainDeck = [], mainPiers = [];
+  const exp = new Map(), cntr = new Map();
+  for (const n of nodes) {
+    if (n.type === "xs") {
+      if (lastXs) st += lastXs.lengths.ch ?? 0;
+      const { lob, ch, rob } = n.lengths;
+      if (ch != null && ((lob != null && Math.abs(lob - ch) > 0.01 * ch + 0.01) || (rob != null && Math.abs(rob - ch) > 0.01 * ch + 0.01)))
+        notes.push(`RS ${n.rs}: overbank reach lengths (${lob}/${ch}/${rob}) differ from the channel's; the profile uses the channel length`);
+      const name = `RS ${n.rs}`;
+      const pts = n.blocked ? applyBlocked(n.pts, n.blocked) : n.pts;
+      const sec = { station: +st.toFixed(4), name, pts };
+      if (n.banks) sec.banks = n.banks;
+      const nn = nOf(n.mann, n.banks, n.pts);
+      if (nn != null) sec.n = nn;
+      if (Array.isArray(nn) && n.banks && nn.some((x) => x.s > n.banks[0] + 1e-6 && x.s < n.banks[1] - 1e-6))
+        notes.push(`${name}: n changes inside the main channel; the conveyance is subdivided at each change (HEC-RAS may lump the channel into a composite n)`);
+      const ie = ineffOf(n.ineffective, n.pts, notes, name);
+      if (ie) sec.ineffective = ie;
+      if (n.levee) notes.push(`${name}: levees are not imported`);
+      if (n.expCntr) { exp.set(n.expCntr.exp, (exp.get(n.expCntr.exp) ?? 0) + 1); cntr.set(n.expCntr.cntr, (cntr.get(n.expCntr.cntr) ?? 0) + 1); }
+      sections.push(sec);
+      map.push({ rs: n.rs, station: sec.station, kind: "xs" });
+      lastXs = n;
+    } else if (n.type === "bridge") {
+      if (!lastXs) throw new Error(`hecras: bridge RS ${n.rs} has no cross section upstream`);
+      const up = sections[sections.length - 1];
+      const L = lastXs.lengths.ch ?? 0, d = n.deck ?? { dist: 0, width: 0, up: [] };
+      // the bridge section sits at mid-deck, with the ground of the section upstream (HEC-RAS copies it to the upstream face)
+      let at = up.station + (d.dist ?? 0) + (d.width ?? 0) / 2;
+      if (!(at > up.station && at < up.station + L)) at = up.station + L / 2;
+      const sec = { station: +at.toFixed(4), name: `RS ${n.rs} (puente)`, pts: up.pts };
+      if (up.banks) sec.banks = up.banks;
+      if (up.n != null) sec.n = up.n;
+      const deck = d.up.filter((p) => p.s != null).map((p) => ({ s: p.s, low: p.low, high: p.high }));
+      const piers = (n.piers ?? []).map((p) => pierOf(p, d.width));
+      if (n === main) { sec.bridge = true; mainDeck = deck; mainPiers = piers; }
+      else sec.otherBridge = { deck, ...(piers.length ? { piers } : {}), deckLength_m: deckLength(deck, up.pts) };
+      if ((n.deck?.dn ?? []).some((p, k) => d.up[k] && (p.s !== d.up[k].s || p.low !== d.up[k].low))) notes.push(`RS ${n.rs}: the downstream deck face differs from the upstream one; the upstream face is used`);
+      if ((n.piers ?? []).some((p) => p.up.s !== p.dn.s)) notes.push(`RS ${n.rs}: piers are skewed between faces; the upstream station is used`);
+      sections.push(sec);
+      map.push({ rs: n.rs, station: sec.station, kind: n === main ? "bridge" : "otherBridge" });
+    }
+  }
+  if (exp.size > 1 || cntr.size > 1) notes.push("expansion/contraction coefficients vary by section; the most common pair is used for the whole reach");
+  const mode = (m) => [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+
+  const b = sections.find((s) => s.bridge), deck = mainDeck, piers = mainPiers;
+  const nMain = sections[0].n;
+  const w = {
+    sections,
+    n: typeof nMain === "number" ? nMain : nMain?.channel ?? (Array.isArray(nMain) ? nMain[0].n : 0.035),
+    deck,
+    deckLength_m: deckLength(deck, b.pts),
+    ...(piers.length ? { piers } : {}),
+    ...(exp.size ? { Ce: mode(exp), Cc: mode(cntr) } : {}),
+  };
+
+  let profile = null;
+  if (flow) {
+    const pi = opts.profile == null ? 0 : typeof opts.profile === "number" ? opts.profile : flow.profiles.indexOf(String(opts.profile));
+    if (pi < 0 || pi >= Math.max(flow.profiles.length, 1)) throw new Error(`hecras: profile ${opts.profile} not in the flow file (${flow.profiles.join(", ")})`);
+    const fl = flow.flows.filter((f) => f.river === reach.river && f.reach === reach.reach);
+    if (fl.length) {
+      w.Q = { design: fl[0].q[pi] };
+      if (fl.some((f) => f.q[pi] !== fl[0].q[pi])) notes.push("the flow changes along the reach; the upstream flow is used for the whole reach");
+    }
+    const bc = flow.boundaries.find((x) => x.river === reach.river && x.reach === reach.reach && x.profile === pi + 1) ?? flow.boundaries[0];
+    if (bc?.dn?.type === "normal_depth" && Number.isFinite(bc.dn.slope)) w.downstream = { slope: bc.dn.slope };
+    else if (bc?.dn?.type === "known_ws" && Number.isFinite(bc.dn.wse)) w.downstream = { wse_m: bc.dn.wse };
+    else if (bc?.dn?.type) notes.push(`downstream boundary "${bc.dn.type}" is not imported; the op uses normal depth`);
+    profile = flow.profiles[pi] ?? null;
+  }
+  return { bridge: w, notes, map, profile };
+}
+
+/** Length of the deck across the section (weir length when the road is overtopped). */
+function deckLength(deck, pts) {
+  if (!deck?.length) return undefined;
+  const s0 = Math.max(deck[0].s, Math.min(...pts.map((p) => p.s))), s1 = Math.min(deck[deck.length - 1].s, Math.max(...pts.map((p) => p.s)));
+  return +(s1 - s0).toFixed(3);
+}
