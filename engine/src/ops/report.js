@@ -188,8 +188,9 @@ function chapterDesignFlow(d, r) {
     `${b.lat != null ? `, centroide en ${fmt(b.lat, "°", 2)}° de latitud` : ""}. Períodos de retorno: ${Ts.join(" y ")} años; fuente: ${res.T?.source ?? "Tabla 3.702.2.B"}.`);
   const pl = res.pluvial;
   if (pl) {
-    d.p(pl.snowLine != null
-      ? `Línea de nieves a ${fmt(pl.snowLine, "m", 0)} m (${pl.how ?? "DGA 1995, Tabla 2.1"}): área pluvial ${fmt(pl.A_km2, "km2")} km² de ${fmt(pl.A_total_km2, "km2")} km² (${fmt((pl.fraction ?? 1) * 100, "%", 0)} %). Los métodos de la DGA usan el área pluvial (§2.1–2.2); la Racional del MC usa el área aportante total (3.702.5).`
+    const sl = typeof pl.snowLine === "object" && pl.snowLine ? pl.snowLine : { m: pl.snowLine };
+    d.p(Number.isFinite(sl.m)
+      ? `Línea de nieves a ${fmt(sl.m, "m", 0)} m (${sl.method ?? sl.source ?? "DGA 1995, Tabla 2.1"}); ${pl.how ? `${pl.how}: ` : ""}área pluvial ${fmt(pl.A_km2, "km2")} km² de ${fmt(pl.A_total_km2, "km2")} km² (${fmt((pl.fraction ?? 1) * 100, "%", 0)} %). Los métodos de la DGA usan el área pluvial (§2.1–2.2); la Racional del MC usa el área aportante total (3.702.5).`
       : `Sin línea de nieves para la latitud de la cuenca: los métodos usan el área total (${pl.how ?? "DGA 1995 §2.2"}).`);
     const am = Object.entries(pl.areaByMethod ?? {}).filter(([, x]) => x?.A_km2 != null);
     if (am.length) {
