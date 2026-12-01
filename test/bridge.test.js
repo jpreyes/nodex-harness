@@ -9,7 +9,7 @@ import { writeRun } from "../engine/src/run-store.js";
 import { importKoi } from "../engine/src/koi.js";
 import { MC } from "../engine/src/mc/tables.js";
 import { pierK, pierScourCircular, abutmentScour, strips, generalScour, betaOf, xNonCohesive } from "../engine/src/hydraulics/scour.js";
-import { tmp, writeCase } from "./helpers.js";
+import { tmp, writeCase, manningRect } from "./helpers.js";
 
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 
@@ -108,6 +108,97 @@ test("bridge op: n by subsection (overbanks rougher than the channel) raises the
   const bad = await run("bridge", writeCase(d, caseOf({ ...base, n: comp.n }), "bad.hidro.json"));
   assert.equal(bad.ok, false);
   assert.match(JSON.stringify(bad.error), /banks/);
+});
+
+test("bridge op: downstream.slope sets normal depth at the last section with that slope", async () => {
+  const d = tmp(), b = 20, n = 0.03, Q = 80, S = 0.004;
+  // prismatic rectangular channel on a 0.001 bed; the boundary slope differs from the bed's on purpose
+  const sec = (x) => ({ station: x, pts: [{ s: 0, z: 110 - 0.001 * x }, { s: 0, z: 100 - 0.001 * x }, { s: b, z: 100 - 0.001 * x }, { s: b, z: 110 - 0.001 * x }] });
+  const S5 = [0, 100, 200, 300, 400].map(sec); S5[2].bridge = true;
+  const w = { sections: S5, n, lowChord_m: 109, deckTop_m: 109.5, bed: { D50_mm: 20 }, Q: { design: Q }, downstream: { slope: S } };
+  const out = await run("bridge", writeCase(d, caseOf(w)));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  let lo = 0.01, hi = 10;
+  for (let i = 0; i < 100; i++) { const m = (lo + hi) / 2; if (manningRect(b, m, n, S) < Q) lo = m; else hi = m; }
+  const yn = (lo + hi) / 2, c = out.result.cases[0];
+  assert.ok(near(c.tailwater - (100 - 0.4), yn, 1e-3), `tailwater depth ${(c.tailwater - 99.6).toFixed(4)} vs normal depth ${yn.toFixed(4)}`);
+  assert.ok(!out.result.flags.some((f) => f.code === "downstream_normal_depth"));
+  assert.deepEqual(out.result.bridge.downstream, { slope: S });
+  // without a boundary on an adverse bed the op says the normal depth rests on a floor slope
+  const adverse = S5.map((s) => ({ ...s, pts: s.pts.map((p) => ({ ...p, z: p.z + 0.002 * s.station })) }));
+  const flat = await run("bridge", writeCase(d, caseOf({ ...w, sections: adverse, downstream: undefined }), "a.hidro.json"));
+  assert.ok(flat.result.flags.some((f) => f.code === "downstream_flat_bed"));
+});
+
+test("bridge op: a deck profile closes the section where the low chord meets the ground", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5, []), Q: { design: 240 } };
+  // deck over the whole section: low chord 104.5 over 25–65, 99 at the sides (below the ground: embankment)
+  const deck = [{ s: 0, low: 99, high: 105.6 }, { s: 25, low: 99, high: 105.6 }, { s: 25, low: 104.5, high: 105.6 }, { s: 65, low: 104.5, high: 105.6 }, { s: 65, low: 99, high: 105.6 }, { s: 90, low: 99, high: 105.6 }];
+  const withDeck = { ...base, deck, lowChord_m: undefined, deckTop_m: undefined };
+  const a = await run("bridge", writeCase(d, caseOf(withDeck), "deck.hidro.json"));
+  assert.equal(a.ok, true, JSON.stringify(a.error));
+  assert.deepEqual([a.result.bridge.lowChord_m, a.result.bridge.deckTop_m], [104.5, 105.6]);
+  assert.equal(a.result.bridge.opening.length, 1);
+  assert.ok(near(a.result.bridge.opening[0][0], 25, 1e-6) && near(a.result.bridge.opening[0][1], 65, 1e-6));
+  // the same opening built by hand: walls at 25 and 65 on the bridge section, scalar low chord
+  const zb = 100 - 0.002 * 200, wall = (s) => [{ s, z: 130 }];
+  const hand = base.sections.map((s) => (s.bridge ? { ...s, pts: [...wall(25 - 1e-6), { s: 25, z: zb + 1.5 * (1 - (25 - 20) / 10) }, { s: 30, z: zb }, { s: 60, z: zb }, { s: 65, z: zb + 0.75 }, ...wall(65 + 1e-6)] } : s));
+  const b = await run("bridge", writeCase(d, caseOf({ ...base, sections: hand }), "hand.hidro.json"));
+  const open = await run("bridge", writeCase(d, caseOf(base), "open.hidro.json"));
+  assert.ok(near(a.result.cases[0].wse, b.result.cases[0].wse, 2e-3), `deck ${a.result.cases[0].wse} vs walls by hand ${b.result.cases[0].wse}`);
+  const up = (r) => r.result.cases[0].profile[1].wse;
+  assert.ok(near(up(a), up(b), 2e-3) && up(a) > up(open) + 0.01, "the embankment constricts the flow and backs the water up upstream");
+});
+
+test("bridge op: another bridge in the reach enters the profile and is reported, not checked", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5), Q: { design: 180 } };
+  const twin = { ...base, sections: base.sections.map((s, i) => (i === 3 ? { ...s, otherBridge: { lowChord_m: 104.3, deckTop_m: 105.4, piers: [{ s: 45, width_m: 1.2 }, { s: 38, width_m: 1.2 }] } } : s)) };
+  const a = await run("bridge", writeCase(d, caseOf(base), "one.hidro.json"));
+  const b = await run("bridge", writeCase(d, caseOf(twin), "two.hidro.json"));
+  assert.equal(b.ok, true, JSON.stringify(b.error));
+  assert.ok(b.result.flags.some((f) => f.code === "other_bridges"));
+  const ob = b.result.cases[0].otherBridges;
+  assert.equal(ob.length, 1);
+  assert.ok(near(ob[0].freeboard, 104.3 - ob[0].wse, 1e-12));
+  assert.ok(b.result.cases[0].wse > a.result.cases[0].wse, "the twin's piers back the water up at the bridge");
+  assert.equal(b.result.checks.length, a.result.checks.length, "only the bridge is checked");
+  const bad = await run("bridge", writeCase(d, caseOf({ ...base, sections: base.sections.map((s, i) => (i === 3 ? { ...s, otherBridge: { piers: [] } } : s)) }), "bad.hidro.json"));
+  assert.equal(bad.ok, false);
+  assert.match(JSON.stringify(bad.error), /otherBridge/);
+});
+
+test("bridge op: n by station and one n with banks subdivide the conveyance like HEC-RAS", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5), Q: { design: 180 } };
+  const banks = base.sections.map((s) => ({ ...s, banks: [30, 60] }));
+  const lcr = await run("bridge", writeCase(d, caseOf({ ...base, sections: banks, n: { left: 0.06, channel: 0.035, right: 0.06 } }), "lcr.hidro.json"));
+  const brk = await run("bridge", writeCase(d, caseOf({ ...base, sections: base.sections.map((s) => ({ ...s, n: [{ s: 0, n: 0.06 }, { s: 30, n: 0.035 }, { s: 60, n: 0.06 }] })) }), "brk.hidro.json"));
+  assert.equal(brk.ok, true, JSON.stringify(brk.error));
+  assert.ok(near(brk.result.cases[0].wse, lcr.result.cases[0].wse, 1e-9), "breakpoints at the banks = { left, channel, right }");
+  // one n everywhere: with banks the overbanks and the channel carry separately (α > 1), without them it is one lump
+  const lump = await run("bridge", writeCase(d, caseOf(base), "lump.hidro.json"));
+  const sub = await run("bridge", writeCase(d, caseOf({ ...base, sections: banks }), "sub.hidro.json"));
+  assert.equal(lump.result.cases[0].alpha, 1);
+  assert.ok(sub.result.cases[0].alpha > 1 && sub.result.cases[0].split.length === 3);
+  assert.notEqual(sub.result.cases[0].wse, lump.result.cases[0].wse);
+});
+
+test("bridge op: ineffective flow areas take conveyance out below their elevation", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5, []), Q: { design: 180 } };
+  const ie = (elev) => ({ ...base, sections: base.sections.map((s, i) => (i === 1 ? { ...s, ineffective: { left: { s: 25, elev }, right: { s: 65, elev } } } : s)) });
+  const none = await run("bridge", writeCase(d, caseOf(base), "n.hidro.json"));
+  const high = await run("bridge", writeCase(d, caseOf(ie(110)), "h.hidro.json"));
+  const low = await run("bridge", writeCase(d, caseOf(ie(100.5)), "l.hidro.json"));
+  assert.equal(high.ok, true, JSON.stringify(high.error));
+  const at = (r) => r.result.cases[0].profile[0].wse;
+  assert.ok(at(high) > at(none) + 0.005, "below the trigger only 25–65 conveys");
+  assert.ok(near(at(low), at(none), 1e-9), "above the trigger everything conveys");
+  const two = { ...base, sections: base.sections.map((s, i) => (i === 1 ? { ...s, ineffective: { left: { s: 25, elev: 110 }, right: { s: 65, elev: 109 } } } : s)) };
+  const t = await run("bridge", writeCase(d, caseOf(two), "t.hidro.json"));
+  assert.ok(t.result.flags.some((f) => f.code === "ineffective_one_trigger"));
 });
 
 test("strips: with n by station each strip carries its conveyance; uniform n is ec. 3.707.405(2).6", () => {
