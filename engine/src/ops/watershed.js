@@ -17,6 +17,12 @@ function checkInputs(inp, site) {
   const w = inp ?? {};
   const outlet = w.outlet ?? site;
   if (!isObj(outlet) || !num(outlet.lon) || !num(outlet.lat)) errs.push("outlet: { lon, lat } in WGS84 (or set the case's site)");
+  if (isObj(w.outlet) && (w.outlet.window_km != null || w.outlet.window_center != null)) {
+    // a pinned outlet: a D8 stream cell chosen on the network of an earlier run (streams.geojson)
+    if (!(num(w.outlet.window_km) && w.outlet.window_km > 0 && w.outlet.window_km <= 400)) errs.push("outlet.window_km: km, > 0 and ≤ 400 (the network's window_km)");
+    const c = w.outlet.window_center ?? site;
+    if (!isObj(c) || !num(c.lon) || !num(c.lat)) errs.push("outlet.window_center: { lon, lat } of the routing window (the network's window_center), or set the case's site");
+  }
   if (w.snap != null) {
     if (!isObj(w.snap)) errs.push("snap: { radius_m, minArea_km2, pick }");
     else {
@@ -58,8 +64,11 @@ export default {
     const caseDir = dirname(casePath);
     const at = (p) => (isAbsolute(p) ? p : resolve(caseDir, p));
     const outlet = w.outlet ?? { lon: caseData.site.lon, lat: caseData.site.lat };
+    const pinned = outlet.window_km != null;
+    const center = pinned ? (outlet.window_center ?? { lon: caseData.site.lon, lat: caseData.site.lat }) : null;
     const req = {
       outlet: { lon: outlet.lon, lat: outlet.lat },
+      pin: pinned ? { window_km: outlet.window_km, center: { lon: center.lon, lat: center.lat } } : null,
       snap: w.snap ?? {},
       window: w.window ?? {},
       dem: w.dem?.path ? { ...w.dem, absPath: at(w.dem.path) } : { source: "glo30" },
@@ -77,7 +86,7 @@ export default {
     const m = r.metrics, dem = r.dem;
     const demLabel = `${dem.name}, celda ${dem.resolution_m} m, ${dem.crs}`;
     const used = {
-      outlet: { lon: outlet.lon, lat: outlet.lat },
+      outlet: pinned ? { lon: outlet.lon, lat: outlet.lat, window_km: outlet.window_km, window_center: { lon: center.lon, lat: center.lat } } : { lon: outlet.lon, lat: outlet.lat },
       dem: demLabel,
       snap: { radius_m: r.outlet.radius_m, minArea_km2: r.outlet.minArea_km2, pick: r.outlet.pick },
       ...(r.mode === "boundary" ? { boundary: w.boundary } : {}),
@@ -86,6 +95,7 @@ export default {
     const assumptions = [
       "divisoria topográfica del DEM: no considera canales, obras de drenaje ni aguas subterráneas",
       "una dirección de flujo por celda (D8) sobre el DEM condicionado",
+      ...(pinned ? ["exutorio fijado por el ingeniero sobre una celda de cauce de la red D8, ruteada con la misma ventana en que la vio (sin snap)"] : []),
       ...(r.mode === "boundary" ? ["el polígono importado define la cuenca; el DEM solo da cotas, pendientes y el cauce"] : []),
     ];
     const v = (id, label, value, unit, method, source = routing) => ({ id, label, value, unit, method, source, inputs: used, assumptions });
@@ -115,7 +125,7 @@ export default {
       v("depression_share", "Fracción de la cuenca en depresiones rellenadas", m.depression_share, "-", "celdas donde el DEM condicionado supera al original en más de 5 cm / celdas de la cuenca"),
       v("outlet_lon", "Longitud del exutorio", m.outlet_lon, "°", "centro de la celda del exutorio adoptado, WGS84"),
       v("outlet_lat", "Latitud del exutorio", m.outlet_lat, "°", "centro de la celda del exutorio adoptado, WGS84"),
-      v("snap_distance", "Distancia del snap", m.snap_distance_m, "m", "distancia entre el punto pedido y el exutorio adoptado"),
+      v("snap_distance", "Distancia del snap", m.snap_distance_m, "m", pinned ? "distancia entre el punto fijado y el centro de su celda (exutorio fijado, sin snap)" : "distancia entre el punto pedido y el exutorio adoptado"),
       v("centroid_lon", "Longitud del centroide", m.centroid_lon, "°", "centroide de las celdas de la cuenca, WGS84"),
       v("centroid_lat", "Latitud del centroide", m.centroid_lat, "°", "centroide de las celdas de la cuenca, WGS84"),
     ];
@@ -138,9 +148,18 @@ export default {
         source: SRC,
       } : null,
       dem: r.dem,
+      network: {
+        ...r.network,
+        method: "celdas D8 con área aportante ≥ threshold_km2 en la ventana de ruteo final, alrededor de la cuenca (más un margen) y del punto; " +
+          "el umbral parte en start_km2 y se duplica hasta que la red tiene max_vertices celdas o menos. Líneas por los centros de celda, de una cabecera o confluencia a la siguiente confluencia",
+        use: "ver la red del DEM (nxh map) y fijar el exutorio sobre ella: outlet { lon, lat, window_km, window_center } con los valores de esta red",
+      },
       comparison: r.comparison,
       seconds: r.seconds,
-      artifacts: [{ role: "basin", file: "basin.geojson", content: JSON.stringify(r.geojson) + "\n" }],
+      artifacts: [
+        { role: "basin", file: "basin.geojson", content: JSON.stringify(r.geojson) + "\n" },
+        { role: "streams", file: "streams.geojson", content: JSON.stringify(r.streams) + "\n" },
+      ],
       externals: { python: r.env },
     };
   },

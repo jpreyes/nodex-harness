@@ -51,7 +51,7 @@ test("watershed delineates the analytic catchment and records basin.geojson with
   assert.equal(s.intact, true);
   const basin = s.manifest.outputs.find((o) => o.role === "basin");
   assert.equal(basin.sha256, sha(join(store, out.runId, "basin.geojson")));
-  assert.deepEqual(out.result.files, [{ role: "basin", file: "basin.geojson" }]);
+  assert.deepEqual(out.result.files, [{ role: "basin", file: "basin.geojson" }, { role: "streams", file: "streams.geojson" }]);
   assert.equal(s.manifest.externals.python.packages.pysheds, "0.5");
   const gj = JSON.parse(readFileSync(s.files[0].path, "utf8"));
   assert.deepEqual([...new Set(gj.features.map((f) => f.properties.role))], ["basin", "basin_raster", "main_channel", "click", "outlet", "candidate"]);
@@ -173,4 +173,133 @@ test("a basin that shrinks when the window grows is flagged: the routing changed
   const { d: d2, g: g2 } = valley();
   const ok = await run("watershed", writeCase(d2, wsCase(g2, { window: { initial_km: 1, max_km: 8 } })));
   assert.ok(!ok.result.flags.some((x) => x.code === "window_unstable"));
+});
+
+/** streams.geojson of a run, and the vertex of the network nearest a point. */
+const streamsOf = (d, out) => JSON.parse(readFileSync(join(d, ".nxh", "runs", out.runId, "streams.geojson"), "utf8"));
+function nearestVertex(sg, p) {
+  let best = null;
+  for (const f of sg.features) {
+    f.geometry.coordinates.forEach(([lon, lat], i) => {
+      const dd = (lon - p.lon) ** 2 + (lat - p.lat) ** 2;
+      if (!best || dd < best.dd) best = { dd, f, i, lon, lat, area: f.properties.areas[i] };
+    });
+  }
+  return best;
+}
+const pinCase = (g, net, p) => wsCase(g, { outlet: { lon: p.lon, lat: p.lat, window_km: net.window_km, window_center: net.window_center } });
+
+test("streams.geojson: the D8 network of the final window, with the valley axis carrying the basin area at the outlet", { skip }, async () => {
+  const { d, g } = valley();
+  const out = await run("watershed", writeCase(d, wsCase(g)));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const net = out.result.network;
+  assert.equal(net.threshold_km2, 0.02, "a small network keeps the starting threshold");
+  assert.ok(net.cells > 200 && net.cells <= net.max_vertices && net.vertices >= net.cells);
+  assert.equal(net.cell_m, 10);
+  assert.equal(net.window_from, "outlet");
+  assert.deepEqual(net.window_center, { lon: g.outlet.lon, lat: g.outlet.lat });
+  assert.deepEqual(out.result.files.map((f) => f.role), ["basin", "streams"]);
+  const s = show(join(d, ".nxh", "runs"), out.runId);
+  assert.equal(s.intact, true);
+  assert.equal(s.manifest.outputs.find((o) => o.role === "streams").sha256, sha(join(d, ".nxh", "runs", out.runId, "streams.geojson")));
+
+  const sg = streamsOf(d, out);
+  assert.equal(sg.network.threshold_km2, net.threshold_km2);
+  for (const f of sg.features) {
+    assert.equal(f.geometry.type, "LineString");
+    assert.equal(f.properties.areas.length, f.geometry.coordinates.length);
+    assert.ok(f.properties.areas.every((a) => a >= net.threshold_km2 - 1e-9));
+    for (let i = 1; i < f.properties.areas.length; i++) assert.ok(f.properties.areas[i] >= f.properties.areas[i - 1], "area grows downstream");
+  }
+  // the vertex at the outlet is the outlet cell: its upstream area is the basin's, exactly
+  const v = nearestVertex(sg, g.outlet);
+  assert.ok(Math.abs(v.lon - g.outlet.lon) < 1e-6 && Math.abs(v.lat - g.outlet.lat) < 1e-6, "the network passes through the outlet cell centre");
+  assert.ok(Math.abs(v.area - val(out, "area")) < 1e-4, `${v.area} vs ${val(out, "area")}`);
+  assert.ok(near(v.area, g.expected.area_km2, 0.02));
+  // the axis is one line from its head down past the outlet: no hillslope reaches the threshold (≤ 50 cells)
+  const axis = v.f.geometry.coordinates;
+  assert.ok(axis.length > 150, `axis vertices ${axis.length}`);
+  // straight down column 100: every step is one cell south (a diagonal step would move ~1e-4° east or west)
+  for (let i = 1; i < axis.length; i++) assert.ok(Math.abs(axis[i][0] - axis[i - 1][0]) < 1e-5 && axis[i][1] < axis[i - 1][1], `axis step ${i}`);
+
+  // boundary mode keeps drawing the DEM network
+  const b = await run("watershed", writeCase(d, wsCase(g, { boundary: "boundary.geojson" }), "b.hidro.json"));
+  assert.equal(b.ok, true, JSON.stringify(b.error));
+  assert.equal(b.result.network.window_from, "boundary");
+  assert.ok(streamsOf(d, b).features.length > 0);
+});
+
+test("stream network threshold doubles until the network fits the vertex budget", { skip }, () => {
+  const { d } = valley();
+  const code = `
+import sys, json; sys.path.insert(0, ${JSON.stringify(fileURLToPath(new URL("../engine/py", import.meta.url)))})
+from pathlib import Path
+import numpy as np, rasterio
+from pyproj import Transformer
+from watershed import Routed, stream_network
+d = Path(sys.argv[1])
+with rasterio.open(d / "dem.tif") as ds:
+    arr, tr, crs = ds.read(1), ds.transform, ds.crs
+rt = Routed(arr, tr, crs, d / "route.tif")
+to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform
+full = (0, rt.shape[0], 0, rt.shape[1])
+out = {}
+for mx in (20000, 300, 100):
+    feats, meta = stream_network(rt, full, to_ll, max_vertices=mx)
+    t = meta["threshold_km2"]
+    out[mx] = {**meta, "above_half": int(np.count_nonzero(rt.acc_km2 >= t / 2)), "drawn": sum(len(f["geometry"]["coordinates"]) for f in feats)}
+print(json.dumps(out))`;
+  const r = spawnSync(pythonPath(), ["-I", "-c", code, d], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o[20000].threshold_km2, 0.02);
+  for (const mx of [300, 100]) {
+    const m = o[mx];
+    assert.ok(m.threshold_km2 > 0.02, `${mx}: threshold ${m.threshold_km2}`);
+    assert.ok(m.cells <= mx, `${mx}: ${m.cells} cells`);
+    assert.ok(m.above_half > mx, `${mx}: half the threshold would not fit (${m.above_half})`);
+    assert.ok(Math.abs(Math.log2(m.threshold_km2 / 0.02) - Math.round(Math.log2(m.threshold_km2 / 0.02))) < 1e-9, "a power-of-two multiple of the start");
+    assert.equal(m.drawn, m.vertices);
+  }
+  assert.ok(o[100].threshold_km2 >= o[300].threshold_km2);
+});
+
+test("a pinned outlet on a DEM stream routes with the same window: the basin is the network's vertex area, with no snap flag", { skip }, async () => {
+  const { d, g } = valley();
+  // a window that grows (1 → 8 km): the pin must reuse the final one, not start over
+  const first = await run("watershed", writeCase(d, wsCase(g, { window: { initial_km: 1, max_km: 8 } })));
+  assert.equal(first.ok, true, JSON.stringify(first.error));
+  assert.ok(first.result.dem.expansions >= 1);
+  const net = first.result.network;
+  const sg = streamsOf(d, first);
+  const at = nearestVertex(sg, g.outlet);
+  const up = { lon: at.f.geometry.coordinates[at.i - 60][0], lat: at.f.geometry.coordinates[at.i - 60][1], area: at.f.properties.areas[at.i - 60] };
+
+  const pin = await run("watershed", writeCase(d, pinCase(g, net, up), "pin.hidro.json"));
+  assert.equal(pin.ok, true, JSON.stringify(pin.error));
+  assert.equal(pin.result.outlet.pinned, true);
+  assert.equal(pin.result.outlet.radius_m, 0);
+  assert.equal(pin.result.dem.expansions, 0, "no window search");
+  assert.equal(pin.result.dem.sha256, first.result.dem.sha256, "the same DEM window");
+  assert.deepEqual(pin.result.dem.window, first.result.dem.window);
+  assert.ok(Math.abs(val(pin, "area") - up.area) < 1e-4, `${val(pin, "area")} vs the vertex's ${up.area}`);
+  assert.ok(val(pin, "snap_distance") < 0.05, "the point is the cell centre");
+  assert.equal(pin.result.quality, "ok", JSON.stringify(pin.result.flags));
+  assert.deepEqual(pin.result.network.window_center, net.window_center);
+  assert.equal(pin.result.network.window_km, net.window_km);
+  assert.equal(pin.result.network.window_from, "pin");
+  // the network drawn by the pinned run is the same one: the vertex is still there with its area
+  const again = nearestVertex(streamsOf(d, pin), up);
+  assert.ok(again.dd < 1e-14 && again.area === up.area);
+  assert.deepEqual(pin.result.values[0].inputs.outlet, { lon: up.lon, lat: up.lat, window_km: net.window_km, window_center: net.window_center });
+
+  // a pin next to the axis, on the hillslope (≤ 50 cells, 0,005 km²), is not on a stream
+  const off = await run("watershed", writeCase(d, pinCase(g, net, { lon: up.lon + 0.0003, lat: up.lat }), "fuera.hidro.json"));
+  assert.equal(off.ok, false);
+  assert.equal(off.exitCode, 1);
+  assert.match(off.error.inputErrors[0], /no está sobre un cauce del DEM/);
+
+  const bad = await run("watershed", writeCase(d, wsCase(g, { outlet: { lon: up.lon, lat: up.lat, window_km: -1 } }), "malo.hidro.json"));
+  assert.deepEqual(bad.error.inputErrors.map((e) => e.split(":")[0]), ["outlet.window_km"]);
 });

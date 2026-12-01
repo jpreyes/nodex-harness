@@ -299,6 +299,91 @@ def touches_edge(m, margin=2):
     return bool(m[:k, :].any() or m[-k:, :].any() or m[:, :k].any() or m[:, -k:].any())
 
 
+# --------------------------------------------------------------------------- stream network
+
+# The D8 network the engineer sees on the map (nxh map) and pins the outlet on (HIDRO-CONTRACT §4.1).
+NET_START_KM2 = 0.02      # first accumulation threshold; doubled until the network fits
+NET_MAX_VERTICES = 20000  # stream cells drawn at most (≈ vertices of streams.geojson)
+NET_MARGIN_M = 1000.0     # margin around the basin, at least; 15 % of the basin's extent if larger
+NET_SITE_M = 2500.0       # half-side of the square always drawn around the click and the outlet
+
+
+def network_region(rt, masks, points):
+    """Rows/columns [r0, r1) x [c0, c1) to draw: the bounding box of the masks plus a margin, and at
+    least NET_SITE_M around each point (work-CRS x, y), clipped to the routing window."""
+    rows, cols = [], []
+    for mk in masks:
+        rr, cc = np.nonzero(mk)
+        if rr.size:
+            rows += [int(rr.min()), int(rr.max())]
+            cols += [int(cc.min()), int(cc.max())]
+    k = int(math.ceil(NET_SITE_M / rt.res))
+    for px, py in points:
+        r, c = rt.rc(px, py)
+        rows += [r - k, r + k]
+        cols += [c - k, c + k]
+    r0, r1, c0, c1 = min(rows), max(rows), min(cols), max(cols)
+    ext = max(r1 - r0, c1 - c0) * rt.res
+    mc = int(math.ceil(max(NET_MARGIN_M, 0.15 * ext) / rt.res))
+    return (max(r0 - mc, 0), min(r1 + mc + 1, rt.shape[0]), max(c0 - mc, 0), min(c1 + mc + 1, rt.shape[1]))
+
+
+def stream_network(rt, region, to_ll, start_km2=NET_START_KM2, max_vertices=NET_MAX_VERTICES):
+    """D8 stream cells (upstream area >= threshold) inside `region`, as polylines through the cell
+    centres from each head or confluence down to the next confluence (included as the last vertex)
+    or to where the stream leaves the region. The threshold starts at start_km2 and doubles until
+    the region has max_vertices stream cells or fewer. Returns (features, meta)."""
+    r0, r1, c0, c1 = region
+    sub = rt.acc_km2[r0:r1, c0:c1]
+    t = float(start_km2)
+    while np.count_nonzero(sub >= t) > max_vertices:
+        t *= 2
+    rs, cs = np.nonzero(sub >= t)
+    r, c = rs + r0, cs + c0
+    nrow, ncol = rt.shape
+    flat = r * ncol + c                       # ascending: np.nonzero walks row-major
+    n = int(flat.size)
+    if n == 0:
+        return [], {"threshold_km2": t, "cells": 0, "segments": 0, "vertices": 0}
+    code = rt.fd[r, c]
+    code = np.where((code >= 0) & (code < 256), code, 0)
+    ok = _OK[code]
+    rr, cc = r + _DR[code], c + _DC[code]
+    ok &= (rr >= r0) & (rr < r1) & (cc >= c0) & (cc < c1)
+    dflat = np.where(ok, rr * ncol + cc, -1)
+    dpos = np.clip(np.searchsorted(flat, dflat), 0, n - 1)
+    ok &= flat[dpos] == dflat
+    down = np.where(ok, dpos, -1)
+    indeg = np.bincount(down[down >= 0], minlength=n)
+    xs = rt.tr.c + (c + 0.5) * rt.tr.a
+    ys = rt.tr.f + (r + 0.5) * rt.tr.e
+    lons, lats = to_ll(xs, ys)
+    lons, lats = np.round(np.asarray(lons), 7).tolist(), np.round(np.asarray(lats), 7).tolist()
+    areas = np.round(rt.acc_km2[r, c], 5).tolist()
+    down_l, indeg_l = down.tolist(), indeg.tolist()
+    feats, vertices = [], 0
+    for s in np.flatnonzero(indeg != 1).tolist():   # heads (0) and confluences (2 or more)
+        path, cur, junction = [s], s, False
+        while True:
+            nx = down_l[cur]
+            if nx < 0:
+                break
+            path.append(nx)
+            if indeg_l[nx] != 1:
+                junction = True
+                break
+            cur = nx
+        if len(path) < 2:
+            continue
+        a = [areas[i] for i in path]
+        vertices += len(path)
+        feats.append({"type": "Feature",
+                      "properties": {"id": len(feats), "area_km2": a[-2] if junction else a[-1], "areas": a,
+                                     "to_confluence": junction},
+                      "geometry": {"type": "LineString", "coordinates": [[lons[i], lats[i]] for i in path]}})
+    return feats, {"threshold_km2": t, "cells": n, "segments": len(feats), "vertices": vertices}
+
+
 # --------------------------------------------------------------------------- morphometry
 
 _DR = np.zeros(256, dtype="int64")
@@ -576,12 +661,22 @@ def run(req):
     else:
         raise InputError('dem: use { "source": "glo30" } o { "path": "..." }')
 
-    crs = prov.work_crs(lon, lat)
+    # A pinned outlet (inputs.watershed.outlet with window_km) is a D8 stream cell the engineer chose on
+    # the network of an earlier run: no snap, and the routing window that run drew its network on
+    # (same centre, same side, same CRS), so the DEM, the filling and the D8 network are the same.
+    pin = req.get("pin")
+    if pin:
+        radius, pick = 0.0, "pinned"
+        wlon, wlat = float(pin["center"]["lon"]), float(pin["center"]["lat"])
+    else:
+        wlon, wlat = lon, lat
+    crs = prov.work_crs(wlon, wlat)
     prov._crs = crs
     T_work = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
     T_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     to_work, to_ll = T_work.transform, T_ll.transform
     x, y = to_work(lon, lat)
+    wx, wy = to_work(wlon, wlat)
 
     boundary = None
     if req.get("boundary"):
@@ -590,28 +685,46 @@ def run(req):
         half = max(bx1 - bx0, by1 - by0, 2000.0)  # room for the DEM catchment used as contrast
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
         bounds_list = [prov.clip(aligned_bounds(cx, cy, half, prov.res))]
+        net_center = to_ll(cx, cy)
     else:
         bounds_list = None
+        half = (float(pin["window_km"]) if pin else initial_km) * 500.0
+        net_center = (wlon, wlat)
 
-    half = initial_km * 500.0
     expansions, last = 0, None
     truncated = None  # basin at the click in the last window it touched the edge of (a lower bound of the true one)
     while True:
-        bounds = bounds_list[0] if bounds_list else prov.clip(aligned_bounds(x, y, half, prov.res))
+        bounds = bounds_list[0] if bounds_list else prov.clip(aligned_bounds(wx, wy, half, prov.res))
         arr, tr, meta = prov.read(crs, bounds)
         if not np.any(arr != NODATA):
             raise InputError("el DEM no tiene datos en la ventana del punto")
         rt = Routed(arr, tr, crs, cache / "tmp" / f"route_{os.getpid()}.tif")
         r0, c0 = rt.rc(x, y)
         if not (0 <= r0 < rt.shape[0] and 0 <= c0 < rt.shape[1]):
-            raise InputError("el punto queda fuera del DEM")
-        cands = snap_candidates(rt, r0, c0, radius, min_km2)
-        k = pick_candidate(cands, pick)
+            raise InputError("el exutorio fijado queda fuera de la ventana de ruteo (outlet.window_km y outlet.window_center)"
+                             if pin else "el punto queda fuera del DEM")
+        if pin:
+            a = float(rt.acc_km2[r0, c0])
+            if a < min_km2 or rt.raw[r0, c0] == NODATA:
+                raise InputError(f"el exutorio fijado no está sobre un cauce del DEM: la celda en ({lon:.6f}, {lat:.6f}) drena "
+                                 f"{a:.4g} km², menos que el mínimo de {min_km2:g} km² (snap.minArea_km2). Fije un punto sobre "
+                                 "una línea de flujo de la red del DEM (streams.geojson, nxh map) dibujada con la misma ventana")
+            cx0, cy0 = rt.xy(r0, c0)
+            cands = [{"rc": (r0, c0), "area_max_km2": a, "area_km2": a, "distance_m": math.hypot(cx0 - x, cy0 - y)}]
+            k = 0
+        else:
+            cands = snap_candidates(rt, r0, c0, radius, min_km2)
+            k = pick_candidate(cands, pick)
         outlet = cands[k]["rc"]
         m = rt.catchment(*outlet)
         edge = touches_edge(m)
         if boundary is not None or not edge:
             break
+        if pin:
+            wk = 2 * half / 1000
+            raise InputError(f"la cuenca del exutorio fijado toca el borde de la ventana de {wk:g} km con que se dibujó la red: "
+                             f"está truncada. Corra la cuenca sin fijar el exutorio con window.initial_km de {2 * wk:g} o más, "
+                             "para ver la red del DEM en una ventana mayor, y fije el punto sobre esa red")
         truncated = {"area_km2": float(m.sum() * rt.res ** 2 / 1e6), "window_km": round(2 * half / 1000, 3)}
         nxt = prov.clip(aligned_bounds(x, y, half * 2, prov.res))
         if half * 2 > max_km * 500.0 + 1e-6 or nxt == bounds:
@@ -643,7 +756,7 @@ def run(req):
     else:
         mo = morphometry(rt, m, outlet)
 
-    pinned = radius <= 0 or (isinstance(pick, int) and not isinstance(pick, bool))
+    pinned = pin is not None or radius <= 0 or (isinstance(pick, int) and not isinstance(pick, bool))
     j = pick_candidate(cands, "nearest")
     if j != k and not pinned:
         # the experiment's failure: a click on a creek jumps to the river (or the reverse)
@@ -702,6 +815,17 @@ def run(req):
     ] + [{"type": "Feature", "properties": {"role": "candidate", **{k2: v for k2, v in c.items() if k2 not in ("lon", "lat")}},
           "geometry": {"type": "Point", "coordinates": [c["lon"], c["lat"]]}} for c in cand_out]
 
+    # the D8 network of this routing window around the basin (the DEM catchment in boundary mode)
+    region = network_region(rt, [m] + ([mb] if boundary is not None else []), [(x, y), (ox, oy)])
+    net_feats, net = stream_network(rt, region, to_ll)
+    reg_ll = transform_bounds(crs, "EPSG:4326", rt.tr.c + region[2] * rt.tr.a, rt.tr.f + region[1] * rt.tr.e,
+                              rt.tr.c + region[3] * rt.tr.a, rt.tr.f + region[0] * rt.tr.e, densify_pts=21)
+    network = {**net, "window_km": round(2 * half / 1000, 6), "window_center": {"lon": net_center[0], "lat": net_center[1]},
+               "window_from": "boundary" if boundary is not None else ("pin" if pin else "outlet"),
+               "cell_m": prov.res, "crs": f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else crs.to_wkt(),
+               "bbox": [round(v, 7) for v in reg_ll], "start_km2": NET_START_KM2, "max_vertices": NET_MAX_VERTICES}
+    streams = {"type": "FeatureCollection", "network": network, "features": net_feats}
+
     b = bounds
     metrics = {k2: v for k2, v in mo.items() if k2 not in ("channel_xy", "poly_present", "poly_exact", "centroid_xy", "hypsometry")}
     metrics.update({"centroid_lon": clon, "centroid_lat": clat, "outlet_lon": olon, "outlet_lat": olat,
@@ -714,7 +838,9 @@ def run(req):
         "flags": flags,
         "comparison": comparison,
         "outlet": {"click": {"lon": lon, "lat": lat}, "lon": olon, "lat": olat, "pick": pick, "radius_m": radius,
-                   "minArea_km2": min_km2, "selected": k, "candidates": cand_out},
+                   "minArea_km2": min_km2, "selected": k, "candidates": cand_out, "pinned": pin is not None},
+        "network": network,
+        "streams": streams,
         "dem": {**prov.describe(), "resolution_m": prov.res, "crs": f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else crs.to_wkt(),
                 "window": [b[0], b[1], b[2], b[3]], "window_km": round((b[2] - b[0]) / 1000, 3),
                 "expansions": expansions, "tiles": meta["tiles"], "cached": meta["cached"],
