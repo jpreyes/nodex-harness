@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nxh · cuenca y red del DEM</title>
+<title>nxh · cuenca, tramo y estructura</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
 <style>
@@ -13,7 +13,43 @@
   html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
   #app { display: flex; height: 100%; }
   #side { width: 380px; min-width: 300px; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 14px 16px 24px; }
-  #map { flex: 1; min-height: 300px; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #map { flex: 1; min-height: 240px; }
+  #charts { display: none; height: 320px; border-top: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  #charts.on { display: flex; gap: 0; }
+  #charts > div { flex: 1; min-width: 0; padding: 6px 10px; overflow: auto; }
+  #charts > div + div { border-left: 1px solid var(--line); }
+  #charts h3 { font-size: 12px; margin: 2px 0 4px; color: var(--muted); }
+  #charts svg { display: block; max-width: 100%; height: auto; }
+  .tabs { display: flex; gap: 4px; margin: 10px 0 4px; }
+  .tabs button { flex: 1; margin: 0; background: #fff; color: var(--accent); }
+  .tabs button.on { background: var(--accent); color: #fff; }
+  .mode { display: none; }
+  .mode.on { display: block; }
+  input[type=number], input[type=text], select.inl { border: 1px solid var(--line); border-radius: 5px; padding: 4px 5px; font: inherit; width: 100%; background: #fff; color: var(--ink); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; align-items: end; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 8px; align-items: end; }
+  .grid2 label, .grid3 label, label.blk { font-size: 12px; color: var(--muted); display: block; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .row button { margin-top: 4px; }
+  button.small { padding: 4px 8px; font-size: 12px; }
+  button.on { background: #0a3f78; border-color: #0a3f78; color: #fff; }
+  table.list td, table.list th { font-size: 12px; padding: 3px 4px; border-bottom: 1px solid #eef0f3; text-align: left; }
+  table.list tr.sel { background: #e8f1fb; }
+  table.list tr { cursor: pointer; }
+  table.pts input { width: 80px; }
+  .src { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 600; }
+  .src.dem, .src.project_dem { background: #fff4e0; color: var(--warn); }
+  .src.survey { background: #e3f4e8; color: var(--ok); }
+  .src.hecras { background: #efe6fb; color: #6a2bb5; }
+  .src.manual { background: #e8f1fb; color: var(--accent); }
+  .src.none { background: #eef0f3; color: var(--muted); }
+  .box { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; }
+  .arrow { color: #ffef5a; font-size: 18px; text-shadow: 0 0 3px #000; line-height: 18px; }
+  .stlab { background: rgba(0,0,0,.55); color: #fff; border: 0; box-shadow: none; font-size: 11px; padding: 0 4px; }
+  .vtx { width: 12px; height: 12px; border-radius: 50%; background: #ffef5a; border: 2px solid #222; }
+  .end { width: 10px; height: 10px; border-radius: 2px; background: #fff; border: 2px solid #0b5cad; }
+  .ctr { width: 12px; height: 12px; border-radius: 50%; background: #0b5cad; border: 2px solid #fff; }
   h1 { font-size: 16px; margin: 0 0 2px; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 6px; }
   .muted { color: var(--muted); }
@@ -56,7 +92,14 @@
     <h1 id="title">Cargando…</h1>
     <div id="sub" class="muted small"></div>
     <div id="msg"></div>
+    <div class="tabs" role="tablist">
+      <button id="tabBasin" class="on" data-mode="basin">Cuenca</button>
+      <button id="tabReach" data-mode="reach">Tramo</button>
+      <button id="tabStruct" data-mode="struct">Estructura</button>
+    </div>
+    <details id="importBox" class="box small"><summary><b>Importar KMZ/KML/shape, levantamiento o HEC-RAS</b></summary><div id="importBody"></div></details>
 
+    <section id="modeBasin" class="mode on">
     <h2>Corrida de cuenca</h2>
     <select id="runSel" aria-label="Corrida de cuenca"></select>
     <div id="runInfo" class="small" style="margin-top:6px"></div>
@@ -78,12 +121,19 @@
     <label for="just" class="small muted">Justificación (obligatoria) para adoptar la corrida seleccionada</label>
     <textarea id="just" placeholder="p. ej.: exutorio fijado sobre el cauce del DEM en el eje de la obra; cuenca revisada sobre la imagen"></textarea>
     <button id="adoptBtn">Adoptar esta corrida</button>
+    </section>
+    <section id="modeReach" class="mode"></section>
+    <section id="modeStruct" class="mode"></section>
   </aside>
-  <div id="map"></div>
+  <div id="main">
+    <div id="map"></div>
+    <div id="charts"><div><h3 id="xsTitle">Sección transversal</h3><div id="xsChart"></div></div><div><h3 id="lpTitle">Perfil longitudinal</h3><div id="lpChart"></div></div></div>
+  </div>
 </div>
 <div id="busy"><div class="box"><div class="spinner"></div><div id="busyText">Calculando la cuenca…</div><div id="busyTime" class="muted small"></div></div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
 <script src="/app.js"></script>
+<script type="module" src="/reach.js"></script>
 </body>
 </html>

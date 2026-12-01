@@ -150,6 +150,7 @@ function drawPick() {
 }
 
 map.on("click", (e) => {
+  if (window.nxhMode && window.nxhMode !== "basin") return; // the reach and structure modes own the clicks
   if (!vertices.length) { flash("info", "Esta corrida no tiene red del DEM; recalcule la cuenca para verla."); return; }
   const p0 = map.latLngToContainerPoint(e.latlng);
   let best = null, bd = Infinity;
@@ -274,13 +275,13 @@ async function load(runId, { keepView = false } = {}) {
 $("runSel").addEventListener("change", (e) => { picked = null; $("msg").replaceChildren(); load(e.target.value); });
 
 let timer = null;
-function busy(on, text) {
+function busy(on, text, hint = "ruteo D8 en la misma ventana; con GLO-30 puede tardar decenas de segundos") {
   $("busy").style.display = on ? "flex" : "none";
   clearInterval(timer);
   if (on) {
     $("busyText").textContent = text;
     const t0 = Date.now();
-    const tick = () => { $("busyTime").textContent = `${Math.round((Date.now() - t0) / 1000)} s · ruteo D8 en la misma ventana; con GLO-30 puede tardar decenas de segundos`; };
+    const tick = () => { $("busyTime").textContent = `${Math.round((Date.now() - t0) / 1000)} s · ${hint}`; };
     tick();
     timer = setInterval(tick, 1000);
   }
@@ -321,3 +322,6 @@ $("adoptBtn").addEventListener("click", async () => {
 });
 
 load().catch((e) => flash("err", String(e?.message ?? e)));
+
+// shared with the reach and structure modes (reach.js)
+window.nxh = { map, canvas, el, esc, nf, api, flash, busy, reloadBasin: () => load(state?.selected, { keepView: true }), state: () => state };

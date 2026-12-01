@@ -1,7 +1,9 @@
 // `nxh map <case>` — local viewer of the watershed runs of one case: the D8 stream network of the
 // DEM (streams.geojson), the basin, the snap candidates and the outlet, over satellite imagery.
 // The engineer pins the outlet on a DEM stream (inputs.watershed.outlet with the network's window,
-// HIDRO-CONTRACT §4.1) and adopts a run (adopted.watershed with a justification).
+// HIDRO-CONTRACT §4.1) and adopts a run (adopted.watershed with a justification). In the reach and
+// structure modes (reach-api.js, §4.11) the engineer lays out a reach, gets its sections' ground, fills a
+// bridge or a culvert, runs it and adopts the run (adopted.bridge / adopted.culvert).
 //
 // A tiny http server with no dependencies, bound to 127.0.0.1. It writes only the case file (on the
 // engineer's explicit action) and, through the engine, its run store.
@@ -13,11 +15,14 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { run, show, defaultStore, CONTRACT_VERSION } from "../../engine/src/index.js";
 import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+import { reachApi } from "./reach-api.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STATIC = {
   "/": { file: "page.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "/reach.js": { file: "reach.js", type: "text/javascript; charset=utf-8" },
+  "/geo.js": { file: "../../engine/src/reach/geo.js", type: "text/javascript; charset=utf-8" },
 };
 const CSP = [
   "default-src 'self'",
@@ -115,7 +120,8 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
   const CASE = resolve(casePath);
   if (!existsSync(CASE)) return Promise.reject(new Error(`case not found: ${CASE}`));
   const STORE = defaultStore(CASE);
-  let job = null; // the watershed run in progress: { startedAt, lon, lat }
+  const lock = { job: null }; // the run in progress: { startedAt, op }
+  const reachHandler = reachApi({ CASE, STORE, readCaseFile, writeCaseFile, body, HttpError, lock, log });
 
   async function api(req, url) {
     const route = `${req.method} ${url.pathname}`;
@@ -134,7 +140,7 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
         case: { file: basename(CASE), name: data.name ?? null, site: data.site ?? null, structure: data.structure?.type ?? null },
         watershed: data.inputs?.watershed ?? null,
         adopted,
-        job: job ? { startedAt: job.startedAt } : null,
+        job: lock.job ? { startedAt: lock.job.startedAt, op: lock.job.op ?? "watershed" } : null,
         runs,
         selected: sel,
         run: sel ? runDetail(STORE, sel) : null,
@@ -144,14 +150,14 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
       const b = await body(req);
       const errs = checkOutletBody(b);
       if (errs.length) throw new HttpError(400, errs.join("; "));
-      if (job) throw new HttpError(409, "ya hay una corrida de cuenca en curso");
+      if (lock.job) throw new HttpError(409, "ya hay una corrida en curso");
       const { bytes, data, eol } = readCaseFile(CASE);
       const next = structuredClone(data);
       if (!isObj(next.inputs)) next.inputs = {};
       if (!isObj(next.inputs.watershed)) next.inputs.watershed = {};
       const center = b.window_center ?? data.site;
       next.inputs.watershed.outlet = { lon: b.lon, lat: b.lat, window_km: b.window_km, ...(center ? { window_center: { lon: center.lon, lat: center.lat } } : {}) };
-      job = { startedAt: new Date().toISOString() };
+      lock.job = { startedAt: new Date().toISOString(), op: "watershed" };
       try {
         writeCaseFile(CASE, next, eol);
         log(`exutorio fijado en (${b.lon}, ${b.lat}), ventana ${b.window_km} km: corriendo watershed…`);
@@ -165,28 +171,36 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
         log(`watershed ${out.runId}: ${out.result.values.find((v) => v.id === "area")?.value} km²`);
         return { ok: true, runId: out.runId, quality: out.result.quality };
       } finally {
-        job = null;
+        lock.job = null;
       }
     }
     if (route === "POST /api/adopt") {
       const b = await body(req);
       if (!isObj(b)) throw new HttpError(400, "cuerpo: { runId, justification }");
+      const ADOPTABLE = ["watershed", "bridge", "culvert"];
       if (typeof b.runId !== "string" || !RUN_ID_RE.test(b.runId)) throw new HttpError(400, "runId: no es un runId");
       const just = typeof b.justification === "string" ? b.justification.trim() : "";
       if (!just) throw new HttpError(400, "justification: la adopción necesita una justificación escrita");
       if (just.length > 4000) throw new HttpError(400, "justification: 4000 caracteres como máximo");
       const s = show(STORE, b.runId);
       if (!s.ok) throw new HttpError(404, s.error.message);
-      if (s.manifest.op !== "watershed" || s.manifest.status !== "ok") throw new HttpError(400, `la corrida ${b.runId} no es una corrida de cuenca terminada`);
+      if (!ADOPTABLE.includes(s.manifest.op) || s.manifest.status !== "ok") throw new HttpError(400, `la corrida ${b.runId} no es una corrida terminada de cuenca, puente o alcantarilla`);
+      const op = s.manifest.op;
+      if (op !== "watershed") {
+        const { data: cur } = readCaseFile(CASE);
+        if (cur.structure?.type !== op) throw new HttpError(400, `el caso es de tipo ${cur.structure?.type}: no se adopta una corrida de ${op}`);
+      }
       if (!s.intact) throw new HttpError(409, `la corrida ${b.runId} no está íntegra (sus hashes no coinciden)`);
       const { data, eol } = readCaseFile(CASE);
       const next = structuredClone(data);
       if (!isObj(next.adopted)) next.adopted = {};
-      next.adopted.watershed = { runId: b.runId, justification: just };
+      next.adopted[op] = { runId: b.runId, justification: just };
       writeCaseFile(CASE, next, eol);
-      log(`adoptada la cuenca ${b.runId}`);
-      return { ok: true, adopted: next.adopted.watershed };
+      log(`adoptada la corrida ${op} ${b.runId}`);
+      return { ok: true, op, adopted: next.adopted[op] };
     }
+    const r = await reachHandler(req, url, route);
+    if (r !== undefined) return r;
     throw new HttpError(404, "no existe esa ruta");
   }
 
@@ -228,14 +242,14 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
   });
 }
 
-/** JSON request body, at most MAX_BODY bytes. */
-function body(req) {
+/** JSON request body, at most `max` bytes (MAX_BODY by default). */
+function body(req, max = MAX_BODY) {
   return new Promise((resolveP, reject) => {
     let size = 0;
     const chunks = [];
     req.on("data", (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(new HttpError(413, "cuerpo demasiado grande")); req.destroy(); return; }
+      if (size > max) { reject(new HttpError(413, "cuerpo demasiado grande")); req.destroy(); return; }
       chunks.push(c);
     });
     req.on("end", () => {
