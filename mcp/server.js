@@ -26,6 +26,7 @@ const INSTRUCTIONS = `nxh — motor hidráulico de nodex-harness (HIDRO-CONTRACT
 - Alcantarilla (op culvert): lee los caudales de la corrida design_flow adoptada (adopted.design_flow). Informa cada verificación con su valor, límite y fuente; si compliant es false, propone cambios de sección o de entrada, pero no los escribe en el caso sin acuerdo del ingeniero.
 - Puente (op bridge): informa nivel, revancha y socavación con el mismo T; muestra Neill y Lischtvan-Lebediev juntos (el MC sugiere valores intermedios). La cota de socavación de diseño la adopta el ingeniero.
 - Estación fluviométrica: si hay una en el sitio o en una cuenca vecina parecida, proponga correr streamflow y usarla en design_flow (inputs.design_flow.gauge); gobierna sobre los métodos por área. Diga siempre qué factor a instantáneo usó y de dónde sale.
+- Alcance: cada método y fórmula de Tc vale solo para ciertas cuencas (MC-V3 y DGA 1995); design_flow deja fuera los que no aplican y lo dice en result.scope. No proponga un método ni un Tc fuera de alcance sin decirlo y sin la justificación del ingeniero.
 - Memoria (op report): transcribe las corridas adoptadas (adopted.watershed, design_flow, culvert o bridge) sin recalcular y deja memoria.docx en la corrida. Si sale como BORRADOR, la cadena no es consistente o una corrida es más vieja que el caso: diga qué corrida rehacer y adoptar. Adoptar la corrida de la obra (adopted.culvert / adopted.bridge) es decisión del ingeniero.`;
 
 const storeProps = {

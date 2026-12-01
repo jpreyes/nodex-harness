@@ -1,0 +1,108 @@
+// Scope of each flood method and each Tc formula: the MC-V3 (2019) and the DGA (1995) say for which
+// basins each one was developed, and outside that scope it is not used. Every rule carries the clause
+// it comes from; where the manual is qualitative ("cuencas de montaña"), the numeric reading used
+// here is stated in the reason, so the engineer can see it and override it with a justification.
+//
+// MC-V3 2019 (PDF pages): 3.702.5 Racional, A < 25 km² (p. 693) · Tabla 3.702.501.A, observations
+// per formula (p. 694) · Tabla 3.702.503.B, relief classes (p. 696) · 3.702.6 DGA methods only for
+// preliminary estimates (p. 696) · 3.702.7 unit hydrographs 25–4.500 km², synthetic relations for
+// central and southern basins of 80–4.500 km² (pp. 696–697) · 3.702.3 records at the point (p. 679).
+// DGA (1995): §1 flood methods valid for T under 100 years · §2.3 Tc by the California formula ·
+// §3.1.1 DGA-AC and §3.1.2 Verni-King: regions III–IX, 20–10.000 km² · §3.2.1/§3.2.4 synthetic UH:
+// regions III–X, 10–4.500 km², no lakes or regulation works altering the flood wave, one main channel.
+
+import { MC_EDITION } from "./tables.js";
+
+// Regional limits by latitude of the centroid (approximate: regions are administrative, the DGA
+// studies used the pre-2007 regions, so "X" includes today's Los Ríos).
+export const REGION_LAT = { III_IX: { north: -25.3, south: -39.6, label: "III a IX" }, III_X: { north: -25.3, south: -44.0, label: "III a X" } };
+const dec = (x, d) => x.toFixed(d).replace(".", ",").replace("-", "−");
+const inRegion = (lat, r) => (Number.isFinite(lat) ? lat <= r.north && lat >= r.south : null);
+
+const MC = (clause) => `${MC_EDITION}, ${clause}`;
+// relief classes of Tabla 3.702.503.B: plano < 5 %, cerros 5–10 %, montañoso 10–30 %, escarpado > 30 %
+const RELIEF = { mountain: 0.10, sloped: 0.05 };
+const SMALL_KM2 = 25; // the MC calls basins under 25 km² "cuencas pequeñas" (3.702.5)
+export const DGA_T_MAX = 100; // DGA §1: "inferiores a 100 años"; its tables reach T = 100, which is accepted
+
+/**
+ * Scope of a Tc formula of Tabla 3.702.501.A.
+ * @param {string} id @param {{ A: number, slopeMean?: number }} b @param {{ landUse?: string, CN?: number }} o
+ * @returns {{ applies: boolean|null, reason: string, source: string }}  applies null = could not be checked
+ */
+export function tcScope(id, b, o = {}) {
+  const src = MC("Tabla 3.702.501.A, columna Observaciones");
+  const s = b.slopeMean;
+  switch (id) {
+    case "spanish":
+      return { applies: true, reason: "sin restricción en la tabla", source: src };
+    case "california":
+      if (!Number.isFinite(s)) return { applies: null, reason: "«cuencas de montaña»: falta la pendiente media de la cuenca para comprobarlo", source: src };
+      return s >= RELIEF.mountain
+        ? { applies: true, reason: `«cuencas de montaña»: pendiente media ${(s * 100).toFixed(0)} % ≥ 10 % (montañoso o escarpado, Tabla 3.702.503.B)`, source: src }
+        : { applies: false, reason: `«cuencas de montaña»: pendiente media ${(s * 100).toFixed(0)} % < 10 % (bajo «montañoso» de la Tabla 3.702.503.B)`, source: src };
+    case "giandotti": {
+      const why = [];
+      if (b.A >= SMALL_KM2) why.push(`área ${dec(b.A, 1)} km² ≥ 25 km² (el MC llama pequeñas a las de menos de 25 km², 3.702.5)`);
+      if (Number.isFinite(s) && s < RELIEF.sloped) why.push(`pendiente media ${(s * 100).toFixed(0)} % < 5 % (relativamente plana, Tabla 3.702.503.B)`);
+      if (why.length) return { applies: false, reason: `«cuencas pequeñas con pendiente»: ${why.join("; ")}`, source: src };
+      return { applies: Number.isFinite(s) ? true : null, reason: `«cuencas pequeñas con pendiente»: área ${dec(b.A, 1)} km² < 25 km²${Number.isFinite(s) ? `, pendiente media ${(s * 100).toFixed(0)} %` : "; falta la pendiente media"}`, source: src };
+    }
+    case "scs":
+      if (o.landUse === "urban") return { applies: false, reason: "«cuencas rurales»: la cuenca está declarada urbana", source: src };
+      return { applies: true, reason: "«cuencas rurales»: cuenca natural o rural (inputs.design_flow.landUse distinto de \"urban\")", source: src };
+    default:
+      return { applies: null, reason: "fórmula sin regla de alcance", source: src };
+  }
+}
+
+/**
+ * Scope of a flood method for a basin. `perT` lists the periods outside the method's scope.
+ * @param {string} id
+ * @param {{ A: number, lat?: number, Ts: number[], regulated?: { flagged: boolean, cleared: boolean, note?: string } }} c
+ * @returns {{ applies: boolean, reasons: string[], notes: string[], outT: Record<number, string>, source: string }}
+ */
+export function methodScope(id, c) {
+  const reasons = [], notes = [], outT = {};
+  const tLimit = (src) => { for (const T of c.Ts) if (T > DGA_T_MAX) outT[T] = `T = ${T} años: la DGA valida sus métodos para T de hasta 100 años (${src})`; };
+  let source;
+  switch (id) {
+    case "rational":
+      source = MC("3.702.5");
+      if (!(c.A < SMALL_KM2)) reasons.push(`área ${dec(c.A, 1)} km²: el método racional es utilizable en cuencas menores que 25 km² (${MC("3.702.5")})`);
+      break;
+    case "hu_linsley": {
+      source = `${MC("3.702.7")}; DGA (1995) §3.2.1 y §3.2.4`;
+      if (c.A < 10 || c.A > 4500) reasons.push(`área ${dec(c.A, 1)} km² fuera de 10–4.500 km² (DGA §3.2.1; el MC acepta hidrogramas unitarios entre 25 y 4.500 km², 3.702.7)`);
+      const r = inRegion(c.lat, REGION_LAT.III_X);
+      if (r === false) reasons.push(`centroide en ${dec(c.lat, 2)}°, fuera de las regiones III a X (DGA §3.2.4)`);
+      if (r === null) notes.push("sin latitud del centroide: no se comprobó que la cuenca esté entre las regiones III y X");
+      if (c.regulated?.flagged && !c.regulated.cleared) reasons.push(`la cuenca tiene un tramo del cauce a cota constante (probable embalse, tranque o lago): el hidrograma sintético vale sin lagos ni obras de regulación que alteren la onda de crecida (DGA §3.2.4). Si el ingeniero comprueba que no la alteran, lo declara en inputs.design_flow.regulation`);
+      if (c.regulated?.cleared) notes.push(`regulación declarada no significativa por el ingeniero: ${c.regulated.note}`);
+      if (c.A >= 25 && c.A < 80) notes.push("las relaciones sintéticas se derivaron con cuencas de 80 a 4.500 km² de la zona central y sur (MC 3.702.7)");
+      notes.push("un solo cauce principal (DGA §3.2.4): supuesto, no se comprueba");
+      for (const T of c.Ts) if (T > DGA_T_MAX) notes.push(`T = ${T} años supera los 100 años en que la DGA validó sus métodos (§1); el MC (3.702.7) no pone ese límite al hidrograma unitario`);
+      break;
+    }
+    case "verni_king":
+    case "dga_ac": {
+      const sec = id === "verni_king" ? "§3.1.2" : "§3.1.1";
+      source = `${MC("3.702.6")}; DGA (1995) ${sec}`;
+      if (c.A < 20 || c.A > 10000) reasons.push(`área ${dec(c.A, 1)} km² fuera de 20–10.000 km² (DGA ${sec})`);
+      const r = inRegion(c.lat, REGION_LAT.III_IX);
+      if (r === false) reasons.push(`centroide en ${dec(c.lat, 2)}°, fuera de las regiones III a IX (DGA ${sec})`);
+      if (r === null) notes.push("sin latitud del centroide: no se comprobó que la cuenca esté entre las regiones III y IX");
+      tLimit(`DGA ${sec}`);
+      if (c.Ts.length && c.Ts.every((T) => outT[T])) reasons.push(`todos los períodos de retorno del caso superan los 100 años (DGA ${sec})`);
+      notes.push("solo estimación preliminar o contraste (MC 3.702.6)");
+      break;
+    }
+    case "gauge":
+      source = MC("3.702.3");
+      notes.push("cursos de agua con registros de caudal: el análisis de frecuencia en el punto de interés (3.702.3)");
+      break;
+    default:
+      source = "—";
+  }
+  return { applies: reasons.length === 0, reasons, notes, outT, source };
+}

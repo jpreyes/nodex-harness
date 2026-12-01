@@ -19,6 +19,7 @@ import { huPeak, cnDga, zoneFromLatitude, ZONES } from "../hydro/linsley.js";
 import { cfAt } from "../mc/idf.js";
 import { importKoi, koiDir } from "../koi.js";
 import { MC_EDITION } from "../mc/tables.js";
+import { tcScope, methodScope } from "../mc/scope.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
@@ -45,7 +46,8 @@ function basinOf(caseData, casePath, w) {
     return {
       source: { runId: ad.runId, justification: ad.justification, quality: run.result.quality },
       A: v("area"), L: v("channel_length"), Lg: v("centroid_channel_length"), S: v("channel_slope"),
-      H: v("z_max") - v("z_min"), Hm: v("z_mean") - v("z_outlet"), lat: v("centroid_lat"),
+      H: v("z_max") - v("z_min"), Hm: v("z_mean") - v("z_outlet"), lat: v("centroid_lat"), slopeMean: v("slope_mean"),
+      flatReach: (run.result.flags ?? []).find((f) => f.code === "channel_flat_reach")?.message ?? null,
     };
   }
   const b = w.basin;
@@ -53,7 +55,7 @@ function basinOf(caseData, casePath, w) {
   const need = ["A_km2", "L_km", "S"];
   const miss = need.filter((k) => !(Number.isFinite(b[k]) && b[k] > 0));
   if (miss.length) reject(miss.map((k) => `basin.${k}: required, > 0`));
-  return { source: { manual: true }, A: b.A_km2, L: b.L_km, Lg: b.Lg_km, S: b.S, H: b.H_m, Hm: b.Hm_m, lat: b.lat };
+  return { source: { manual: true }, A: b.A_km2, L: b.L_km, Lg: b.Lg_km, S: b.S, H: b.H_m, Hm: b.Hm_m, lat: b.lat, slopeMean: b.slope_mean, flatReach: null };
 }
 
 // Exponents of the Verni-King formula Q ∝ P24^1,24 · A^0,88 (DGA 1995 §3.1), used to transpose
@@ -134,7 +136,7 @@ function gaugeMethod({ caseData, casePath, g, Ts, A, flag, dgaAlpha }) {
 
 export default {
   name: "design_flow",
-  summary: "Caudal de diseño según el MC-V3: Racional (A < 25 km²) o hidrograma unitario sintético Linsley (25–4.500 km²); Verni-King y DGA-AC como contraste.",
+  summary: "Caudal de diseño según el MC-V3: estación fluviométrica si la hay, Racional (A < 25 km²) o hidrograma unitario sintético Linsley (25–4.500 km²); Verni-King y DGA-AC como contraste; cada método y fórmula de Tc solo dentro de su alcance (MC-V3 y DGA 1995).",
   needsCase: true,
 
   /** @param {{ caseData: any, casePath: string }} ctx */
@@ -157,16 +159,25 @@ export default {
       if (CN == null) flag("cn_unavailable", "sin curva número: la relación regional de la DGA necesita el centroide al sur de 25° S; sin CN no se calculan el Tc del SCS ni el hidrograma sintético (dé inputs.design_flow.CN)");
     } else if (!(Number.isFinite(CN) && CN > 30 && CN <= 100)) reject(["CN: curve number, 30 < CN ≤ 100"]);
 
-    // Time of concentration: all formulas; the engineer adopts one (method or value)
+    // Time of concentration: all formulas with their scope (Tabla 3.702.501.A); the engineer adopts one
+    if (w.landUse != null && !["rural", "urban"].includes(w.landUse)) reject(['landUse: "rural" or "urban"']);
     const all = tcAll({ L: basin.L, S: basin.S, A: basin.A, H: basin.H, Hm: basin.Hm, CN: CN ?? undefined });
+    for (const [id, t] of Object.entries(all)) t.scope = tcScope(id, { A: basin.A, slopeMean: basin.slopeMean }, { landUse: w.landUse, CN });
+    const inScope = Object.fromEntries(Object.entries(all).filter(([, t]) => t.scope.applies !== false));
+    for (const t of Object.values(all)) if (t.scope.applies === null) flag("tc_scope_unchecked", `Tc ${t.label}: ${t.scope.reason}`);
     let tc, tcMethod;
     if (w.tc?.min != null) { tc = Math.max(TC_MIN_MINUTES, w.tc.min); tcMethod = "adoptado en el caso"; }
     else if (w.tc?.method) {
       if (!all[w.tc.method]) reject([`tc.method: "${w.tc.method}" not available — computed: ${Object.keys(all).join(", ")}`]);
       tc = all[w.tc.method].min; tcMethod = `${all[w.tc.method].label}, adoptada en el caso`;
+      if (all[w.tc.method].scope.applies === false) flag("tc_out_of_scope", `el ingeniero adoptó ${all[w.tc.method].label} fuera de su alcance: ${all[w.tc.method].scope.reason}`);
     } else {
-      tc = tcSuggested(all); tcMethod = "mediana de las fórmulas de la Tabla 3.702.501.A (sugerencia)";
-      flag("tc_suggested", `Tc = ${tc.toFixed(0)} min es la mediana de ${Object.keys(all).length} fórmulas (${Object.values(all).map((x) => `${x.label} ${x.min.toFixed(0)}`).join(", ")}): adopte una en inputs.design_flow.tc`);
+      const pool = Object.keys(inScope).length ? inScope : all;
+      if (!Object.keys(inScope).length) flag("tc_none_in_scope", "ninguna fórmula de la Tabla 3.702.501.A cae en su alcance para esta cuenca: la sugerencia usa todas");
+      tc = tcSuggested(pool); tcMethod = `mediana de las fórmulas de la Tabla 3.702.501.A aplicables a la cuenca (${Object.values(pool).map((x) => x.label).join(", ")}), sugerencia`;
+      const out = Object.values(all).filter((x) => x.scope.applies === false);
+      flag("tc_suggested", `Tc = ${tc.toFixed(0)} min es la mediana de ${Object.keys(pool).length} fórmulas aplicables (${Object.values(pool).map((x) => `${x.label} ${x.min.toFixed(0)}`).join(", ")})` +
+        `${out.length ? `; quedan fuera ${out.map((x) => x.label).join(", ")}` : ""}: adopte una en inputs.design_flow.tc`);
     }
     const tcH = tc / 60;
     if (!Number.isFinite(tc)) reject(["tc: no formula of Tabla 3.702.501.A has its inputs (L, S, H, Hm, A, CN)"]);
@@ -174,6 +185,12 @@ export default {
 
     const A = basin.A;
     const methods = [];
+    const notApplicable = [];
+    if (w.regulation != null && !(isObj(w.regulation) && w.regulation.significant === false && w.regulation.justification))
+      reject(['regulation: { "significant": false, "justification": "…" } — the engineer states that lakes or reservoirs in the basin do not alter the flood wave']);
+    const regulated = { flagged: !!basin.flatReach, cleared: w.regulation?.significant === false, note: w.regulation?.justification };
+    const scopeOf = (id) => methodScope(id, { A, lat: basin.lat, Ts, regulated });
+    const skip = (id, name, sc) => notApplicable.push({ id, name, reasons: sc.reasons, source: sc.source });
     const qv = []; // citable values
     const used = { A_km2: A, tc_min: +tc.toFixed(2), CN: CN != null ? +CN.toFixed(1) : null, idfStation: rain.station, T: Ts, basin: basin.source };
     const base = (extra = []) => ["caudal peak de escorrentía directa, sin caudal base", "lluvia puntual de la IDF como lluvia media de la cuenca (sin reducción por área)", ...extra];
@@ -181,7 +198,9 @@ export default {
 
     // --- Racional (3.702.5)
     const C10 = w.C10;
-    if (A < 25 || C10 != null) {
+    const scRat = scopeOf("rational");
+    if (!scRat.applies) skip("rational", "Racional", scRat);
+    else if (A < 25 || C10 != null) {
       if (!(Number.isFinite(C10) && C10 > 0 && C10 <= 1)) {
         if (A < 25) reject(["C10: runoff coefficient for T = 10 (Tablas 3.702.503.A/B) is required for basins under 25 km²"]);
       } else {
@@ -192,7 +211,7 @@ export default {
           const i = idf.rain(tc, T).mmh;
           vals[T] = { C: C10 * f, i, Q: (C10 * f * i * A) / 3.6 };
         }
-        methods.push({ id: "rational", name: "Racional", source: `${MC_EDITION}, 3.702.5 (ec. 3.702.5.1)`, range: "A < 25 km²", role: A < 25 ? "governs" : "contrast", values: vals });
+        methods.push({ id: "rational", name: "Racional", source: `${MC_EDITION}, 3.702.5 (ec. 3.702.5.1)`, range: "A < 25 km²", role: A < 25 ? "governs" : "contrast", scope: scRat, tc_min: tc, values: vals });
       }
     }
 
@@ -204,22 +223,28 @@ export default {
       if (zone) flag("zone_from_latitude", `zona ${zone} del hidrograma sintético (${ZONES[zone].regions}) asignada por la latitud ${basin.lat.toFixed(2)}°: confírmela en inputs.design_flow.hydroZone`);
     }
     if (zone && !ZONES[zone]) reject([`hydroZone: one of ${Object.keys(ZONES).join(", ")}`]);
-    if (A >= 10 && A <= 4500) {
+    const scHu = scopeOf("hu_linsley");
+    // DGA §2.3: the DGA methods were built with the California Tc; the synthetic UH storm uses it
+    const tcHu = w.huTc === "adopted" || !all.california ? tc : all.california.min;
+    const tcHuNote = tcHu === tc ? tcMethod : "California Culverts Practice, la fórmula que adoptó la DGA para sus métodos (DGA 1995 §2.3)";
+    if (!scHu.applies) { skip("hu_linsley", "Hidrograma unitario sintético tipo Linsley", scHu); if (basin.flatReach && !regulated.cleared) flag("hu_regulated", "el hidrograma sintético no se calcula: la cuenca tiene un probable embalse, tranque o lago en el cauce (DGA §3.2.4)"); }
+    else if (A >= 10 && A <= 4500) {
       if (CN == null) { /* flagged above */ }
       else if (!zone) flag("outside_method_region", "el hidrograma sintético de la DGA vale entre las regiones III y X; el centroide está fuera — no se calcula");
       else if (!(Number.isFinite(basin.Lg) && basin.Lg > 0)) flag("hu_missing_lg", "falta la longitud al centro de gravedad (Lg): no se calcula el hidrograma sintético");
       else {
         const vals = {};
         for (const T of Ts) {
-          const P = idf.rain(tc, T).mm;
-          const r = huPeak({ zone, A, tc_h: tcH, P, CN, basin: { L: basin.L, Lg: basin.Lg, S: basin.S } });
-          if (r.shortStorm) flag("storm_shorter_than_tu", `Tc (${tcH.toFixed(2)} h) es menor que la mitad del tiempo unitario tu (${r.tu.toFixed(2)} h)`);
+          const P = idf.rain(tcHu, T).mm;
+          const r = huPeak({ zone, A, tc_h: tcHu / 60, P, CN, basin: { L: basin.L, Lg: basin.Lg, S: basin.S } });
+          if (r.shortStorm) flag("storm_shorter_than_tu", `Tc (${(tcHu / 60).toFixed(2)} h) es menor que la mitad del tiempo unitario tu (${r.tu.toFixed(2)} h)`);
           vals[T] = { P_tc: P, Pe: r.Pe, Q: r.Qp, tPeak_h: r.tPeak, tp_h: r.tp, tB_h: r.tB, qp: r.qp, N: r.N, tR_h: r.tR };
         }
         if (A < 80) flag("hu_small_basin", "las relaciones del hidrograma sintético se derivaron con cuencas de 80 a 4.500 km² (MC 3.702.7)");
+        if (Ts.some((T) => T > 100)) flag("hu_beyond_dga_T", `T = ${Ts.filter((T) => T > 100).join(", ")} años supera los 100 años en que la DGA validó sus métodos (§1); el MC (3.702.7) no limita el T del hidrograma unitario`);
         methods.push({ id: "hu_linsley", name: "Hidrograma unitario sintético tipo Linsley", zone, zoneNote,
           source: `${MC_EDITION}, 3.702.7; DGA (1995) §3.2.1, ecs. ${ZONES[zone].eqs}, Tabla 3.43; pérdidas por curva número §3.2.3`,
-          range: "25–4.500 km² (MC); 10–4.500 km² (DGA)", role: A >= 25 ? "governs" : "contrast", values: vals });
+          range: "25–4.500 km² (MC); 10–4.500 km² (DGA)", role: A >= 25 ? "governs" : "contrast", scope: scHu, tc_min: tcHu, tcNote: tcHuNote, values: vals });
       }
     }
     if (A > 4500 && !w.gauge) flag("basin_too_large", "cuenca mayor que 4.500 km²: el MC (3.702.7) pide subdividirla; ningún método gobierna");
@@ -232,28 +257,36 @@ export default {
       // daily rainfall of period T: CF(T)·P10D (pluviometric) or P24(T)/1,1 (pluviographic)
       const daily = Object.fromEntries([...new Set([10, ...Ts])].map((T) => [T,
         idf.pluviometric ? cfAt(rain.station, T).value * rain.p10d : idf.rain(1440, T).mm / 1.1]));
-      if (!idf.pluviometric) flag("daily_from_p24", "Verni-King y DGA-AC usan lluvia diaria; se estimó como P24/1,1 de la IDF pluviográfica");
+      if (!idf.pluviometric && (w.dga.region || w.dga.zone)) flag("daily_from_p24", "Verni-King y DGA-AC usan lluvia diaria; se estimó como P24/1,1 de la IDF pluviográfica");
       const src = "MC-V3 3.702.6 (solo estimación preliminar o contraste); DGA (1995) §3.1, coeficientes de koi-flow data/coef_hidro.json";
+      const perT = (sc, f) => Object.fromEntries(Ts.map((T) => [T, sc.outT[T] ? { Q: null, outOfScope: sc.outT[T] } : f(T)]));
       if (w.dga.region) {
         const vk = Q.verniKing({ A, region: w.dga.region, pp24: daily }, coef, Ts);
-        if (!vk.sinCoef) methods.push({ id: "verni_king", name: "Verni-King modificada", source: src, range: vk.rango, role: "contrast", applies: vk.aplica, values: Object.fromEntries(Ts.map((T) => [T, { Q: vk.valores[T].Q, C: vk.valores[T].C, P_daily: daily[T] }])) });
-        else flag("dga_region_unknown", `dga.region "${w.dga.region}" sin coeficiente — use una de: ${vk.regiones.join(", ")}`);
+        const sc = scopeOf("verni_king");
+        if (vk.sinCoef) flag("dga_region_unknown", `dga.region "${w.dga.region}" sin coeficiente — use una de: ${vk.regiones.join(", ")}`);
+        else if (!sc.applies) skip("verni_king", "Verni-King modificada", sc);
+        else methods.push({ id: "verni_king", name: "Verni-King modificada", source: src, range: vk.rango, role: "contrast", scope: sc, values: perT(sc, (T) => ({ Q: vk.valores[T].Q, C: vk.valores[T].C, P_daily: daily[T] })) });
       }
       if (w.dga.zone) {
         const ac = Q.dgaAC({ A, pp24: daily, zona: w.dga.zone }, coef, Ts);
         if (!ac.sinZona) {
           dgaAlpha = { zona: ac.zona, alfa: ac.alfa };
-          methods.push({ id: "dga_ac", name: "DGA-AC", zone: ac.zona, source: src, range: ac.rango, role: "contrast", applies: ac.aplica, values: Object.fromEntries(Ts.map((T) => [T, { Q: ac.valores[T].Q, Q10_md: ac.Q10, alfa: ac.alfa }])) });
-          if (ac.extrapolado) flag("dga_ac_extrapolated", "la curva de frecuencia regional DGA-AC llega a 100 años: se extrapola");
+          const sc = scopeOf("dga_ac");
+          if (!sc.applies) skip("dga_ac", "DGA-AC", sc);
+          else methods.push({ id: "dga_ac", name: "DGA-AC", zone: ac.zona, source: src, range: ac.rango, role: "contrast", scope: sc, values: perT(sc, (T) => ({ Q: ac.valores[T].Q, Q10_md: ac.Q10, alfa: ac.alfa })) });
         } else flag("dga_zone_unknown", `dga.zone "${w.dga.zone}" no existe — use una de: ${ac.zonas.join(", ")}`);
       }
     }
+
+    // the zone of the synthetic UH only matters when the UH is computed
+    if (!methods.some((m) => m.id === "hu_linsley")) { const k = flags.findIndex((f) => f.code === "zone_from_latitude"); if (k >= 0) flags.splice(k, 1); }
 
     // --- stream gauge (3.702.3): governs unless the engineer sets it as contrast
     if (w.gauge != null) {
       if (!isObj(w.gauge)) reject(["gauge: { atSite | area_km2, instantaneousFactor?, quantiles?, source? }"]);
       const gm = gaugeMethod({ caseData, casePath, g: w.gauge, Ts, A, flag, dgaAlpha });
       if (gm) {
+        gm.scope = scopeOf("gauge");
         if (gm.role === "governs") for (const m of methods) m.role = "contrast";
         methods.push(gm);
       }
@@ -269,7 +302,7 @@ export default {
     for (const m of methods) {
       const gaugeNotes = (T) => [m.station.daily ? `máximo medio diario × ${m.values[T].f_inst.toFixed(2)} (${m.station.factorNote})` : "cuantiles de crecidas instantáneas",
         ...(m.station.atSite ? [] : [`transposición por área: factor ${m.values[T].f_area.toFixed(3)}`]), "serie sin corrección por regulación ni extracciones"];
-      for (const T of Ts) qv.push(val(`q_${m.id}_T${T}`, `Caudal ${m.name}, T = ${T} años`, m.values[T].Q, "m3/s",
+      for (const T of Ts.filter((t) => m.values[t].Q != null)) qv.push(val(`q_${m.id}_T${T}`, `Caudal ${m.name}, T = ${T} años`, m.values[T].Q, "m3/s",
         m.role === "governs" ? (m.id === "gauge" ? "método que gobierna: registro fluviométrico" : "método que gobierna según el área") : "contraste", m.source, m.id === "gauge" ? gaugeNotes(T) : base()));
     }
     if (gov) for (const T of Ts) qv.push(val(`q_design_T${T}`, `Caudal de diseño, T = ${T} años`, gov.values[T].Q, "m3/s", `${gov.name} (gobierna: ${gov.range})`, gov.source));
@@ -283,8 +316,13 @@ export default {
       warnings: [...flags.map((f) => f.message), "el caudal adoptado lo decide el ingeniero en adopted.design_flow, con justificación"],
       governs: gov ? { method: gov.id, name: gov.name, reason: gov.id === "gauge" ? "hay registro fluviométrico: el análisis de frecuencia en el punto de interés es el método directo (3.702.3)" : `área ${A.toFixed(2)} km² en el rango ${gov.range}` } : null,
       basin: { ...basin, CN, zone },
-      tc: { adopted: tc, method: tcMethod, formulas: all, note: TC_FORMULAS.scs.expr },
+      tc: { adopted: tc, method: tcMethod, formulas: all, note: TC_FORMULAS.scs.expr, hu: methods.some((m) => m.id === "hu_linsley") ? { min: tcHu, note: tcHuNote } : null },
       methods,
+      scope: {
+        tc: Object.fromEntries(Object.entries(all).map(([id, t]) => [id, t.scope])),
+        methods: [...methods.map((m) => ({ id: m.id, name: m.name, applies: true, reasons: [], notes: m.scope?.notes ?? [], outT: m.scope?.outT ?? {}, source: m.scope?.source ?? m.source })),
+          ...notApplicable.map((x) => ({ ...x, applies: false, notes: [], outT: {} }))],
+      },
       T: { values: Ts, source: rain.tSource },
       externals: rain.externals,
     };

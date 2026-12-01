@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.9.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.10.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.9.0",
+  "contractVersion": "0.10.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -231,6 +231,12 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
   - A < 25 km²: **Racional** (3.702.5), Q = C(T)·i(Tc, T)·A/3,6. `C10` de las Tablas 3.702.503.A/B lo da el ingeniero; C se amplifica por 1,1 / 1,2 / 1,25 para T = 25 / 50 / 100 (interpolado en ln T; fuera de 10–100 años queda `C_outside_table`).
   - 25 ≤ A ≤ 4.500 km²: **hidrograma unitario sintético tipo Linsley** (3.702.7; DGA 1995 §3.2.1, ecs. 3.6–3.14 por zona, Tabla 3.43). Procedimiento de los ejemplos de la DGA (§3.2.5): tormenta de intensidad constante y duración Tc, P(Tc, T) de la IDF, lluvia efectiva por curva número (ecs. 3.25–3.26), N = Tc/tu bloques (tu = tp/5,5), corrección de tp si tR sale de tu ± 10 %, hidrograma corregido a volumen unitario y superposición de los N hidrogramas.
   - A > 4.500 km²: subdividir; ningún método gobierna (`basin_too_large`).
+- **Alcance de cada método y de cada fórmula de Tc** (`engine/src/mc/scope.js`): fuera de su alcance no se usan; `result.scope` dice por qué.
+  - Tc (Tabla 3.702.501.A, columna Observaciones): Normas Españolas sin restricción; California «cuencas de montaña» = pendiente media de la cuenca ≥ 10 % (montañoso o escarpado en la Tabla 3.702.503.B); Giandotti «cuencas pequeñas con pendiente» = menos de 25 km² (lo que el MC llama cuencas pequeñas en 3.702.5) y pendiente media ≥ 5 %; SCS «cuencas rurales» = salvo `landUse: "urban"`. La sugerencia es la mediana de las aplicables; adoptar una fuera de alcance queda marcado (`tc_out_of_scope`).
+  - Racional (MC 3.702.5): menos de 25 km²; sobre eso no se calcula aunque haya `C10`.
+  - Hidrograma sintético (MC 3.702.7; DGA §3.2.1 y §3.2.4): 10–4.500 km² (gobierna desde 25), regiones III a X, sin lagos ni obras de regulación que alteren la crecida. Si la cuenca adoptada tiene `channel_flat_reach` no se calcula (`hu_regulated`), salvo que el ingeniero declare `regulation: { significant: false, justification }`. La tormenta dura el Tc de California, la fórmula que adoptó la DGA para sus métodos (§2.3); `huTc: "adopted"` usa el Tc adoptado. T sobre 100 años queda como nota (`hu_beyond_dga_T`): la DGA validó sus métodos hasta 100 años (§1) y el MC no limita el T del hidrograma unitario.
+  - Verni-King y DGA-AC (DGA §3.1.2 y §3.1.1; MC 3.702.6): 20–10.000 km², regiones III a IX y T hasta 100 años (la DGA dice «inferiores a 100» y sus tablas llegan a 100, que se acepta). Los T mayores quedan con `Q: null` y `outOfScope`.
+  - Las regiones se aplican por la latitud del centroide, con límites aproximados (III–IX: 25,3° a 39,6° S; III–X: 25,3° a 44,0° S).
 - **Estación fluviométrica** (`gauge`, 3.702.3): si se da, **gobierna** (el análisis de frecuencia en el punto de interés es el método directo) y los demás pasan a contraste, salvo `gauge.role: "contrast"`.
   - Cuantiles de la estación: de una corrida `streamflow` adoptada en `adopted.streamflow` (máximos medios diarios), o `gauge.quantiles { T: m³/s }` con `gauge.source` (p. ej. cuantiles publicados de crecidas instantáneas; `gauge.daily: true` si son medios diarios).
   - Caudal medio diario → instantáneo: `gauge.instantaneousFactor` (Q instantáneo / Q medio diario) o `"dga_ac"`, el α de la zona homogénea de `dga.zone` (DGA 1995, Tabla 3.24). Sin factor no se calcula (`gauge_no_factor`).
@@ -238,7 +244,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
   - `result.methods[gauge].values[T]`: `Q_gauge`, `f_inst`, `f_area`, `f_rain`, `Q`; `station` trae la estación, su área, años, el factor y la corrida.
 - **Contraste** (3.702.6, nunca gobiernan): Verni-King modificada (`dga.region`) y DGA-AC (`dga.zone`), con los coeficientes de la DGA (1995) que trae koi-flow. Usan lluvia diaria: CF(T)·P10D, o P24/1,1 si la IDF es pluviográfica (`daily_from_p24`).
 - **Valores:** `tc_<fórmula>` y `tc` (min), `CN`, `q_<método>_T<T>` para cada método calculado y `q_design_T<T>` (el que gobierna). `result.methods` lleva, por método, su rol (`governs` o `contrast`), rango, fuente y los valores intermedios por T (P(Tc), Pe, tp, tB, qp, N, C, i). `result.governs` dice qué método gobierna y por qué.
-- **Alertas:** `tc_suggested`, `zone_from_latitude` (zona del hidrograma por la latitud, límites aproximados), `basin_manual`, `basin_unconfirmed`, `cn_unavailable`, `C_outside_table`, `hu_small_basin` (bajo 80 km², fuera del rango de ajuste del hidrograma sintético), `storm_shorter_than_tu`, `outside_method_region`, `basin_too_large`, `dga_ac_extrapolated`, `daily_from_p24`, `no_governing_method`, `gauge_quantiles_given`, `gauge_no_factor`, `gauge_short_record` (menos de 20 años, 3.702.3), `gauge_area_ratio` (A/Ac fuera de 0,5–2), `gauge_area_mismatch`, las de la corrida `streamflow` con prefijo `gauge_`, y las de la lluvia.
+- **Alertas:** `tc_suggested`, `zone_from_latitude` (zona del hidrograma por la latitud, límites aproximados), `basin_manual`, `basin_unconfirmed`, `cn_unavailable`, `C_outside_table`, `hu_small_basin` (bajo 80 km², fuera del rango de ajuste del hidrograma sintético), `storm_shorter_than_tu`, `outside_method_region`, `basin_too_large`, `dga_ac_extrapolated`, `daily_from_p24`, `no_governing_method`, `tc_out_of_scope`, `tc_none_in_scope`, `tc_scope_unchecked`, `hu_regulated`, `hu_beyond_dga_T`, `gauge_quantiles_given`, `gauge_no_factor`, `gauge_short_record` (menos de 20 años, 3.702.3), `gauge_area_ratio` (A/Ac fuera de 0,5–2), `gauge_area_mismatch`, las de la corrida `streamflow` con prefijo `gauge_`, y las de la lluvia.
 - **El caudal de diseño lo adopta el ingeniero** en `adopted.design_flow`, con justificación. El resultado de esta op es la propuesta normada y sus contrastes.
 
 **Validación:** la transposición de los cuantiles publicados de Río Camarones en Conanoxa (2.009 km², Log-Normal) a la cuenca del Sector 17 (951,3 km²) reproduce el caso dorado S17 de koi-flow en todos los T (2 a 200 años, error bajo 0,1 %; T = 100: 98,36 m³/s). El hidrograma sintético reproduce los ejemplos de la DGA (1995): Pocuro en el Sifón −2 % y Chillán en Esperanza +4 % en el caudal peak, con CN y Pe exactos. También reproduce los parámetros del informe S17 (tp, tB y qp con diferencias bajo 1 %). Verni-King y DGA-AC dan el Q10 de Manflas en Vertedero de la Tabla 3.32 (2,2 m³/s).
@@ -393,6 +399,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.10.0** (2026-12-01): alcance de cada método y fórmula de Tc según el MC-V3 y la DGA (1995): fuera de alcance no se usan (`result.scope`); el hidrograma sintético no se calcula con un embalse en el cauce salvo declaración del ingeniero, y usa el Tc de California (DGA §2.3); Verni-King y DGA-AC solo hasta T = 100. La memoria muestra el alcance.
 - **0.9.0** (2026-12-01): `design_flow` con estación fluviométrica (`gauge`, 3.702.3): cuantiles de una corrida `streamflow` adoptada o publicados, factor a instantáneo y transposición por área; gobierna cuando se da. Reproduce el caso dorado S17. `report` agrega el capítulo de la estación y la revisa en la cadena.
 - **0.8.1** (2026-12-01): `watershed` calcula la pendiente de Taylor–Schwarz sin los tramos del cauce a cota constante (antes un embalse aplanado por el DEM la hacía colapsar: Pupío 0,0008 → 0,078 m/m), con `channel_flat_length`, `channel_slope_ts_all` y la alerta `channel_flat_reach`.
 - **0.8.0** (2026-12-01): op `report` (memoria hidráulica DOCX desde las corridas adoptadas, sin recalcular; borrador si la cadena no calza). Nuevas claves de adopción: `adopted.culvert` y `adopted.bridge`.

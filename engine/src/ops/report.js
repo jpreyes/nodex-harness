@@ -195,12 +195,24 @@ function chapterDesignFlow(d, r) {
   }
   const contrasts = (res.methods ?? []).filter((m) => m.role !== "governs");
   if (contrasts.length) d.p(`Como contraste se calcularon: ${contrasts.map((m) => `${m.name} (${m.source})`).join("; ")}.`);
+  const scope = res.scope?.methods ?? [];
+  if (scope.length) {
+    d.h(2, "Alcance de los métodos");
+    d.p("El MC-V3 y la DGA (1995) dicen para qué cuencas vale cada método. Los que quedan fuera de su alcance no se calculan; los que valen solo para algunos períodos de retorno se calculan solo para esos.");
+    d.table([{ head: "Método", w: 3.6 }, { head: "Aplica", w: 1.2 }, { head: "Alcance en esta cuenca", w: 7.2 }],
+      scope.map((m) => [m.name, m.applies ? (Object.keys(m.outT ?? {}).length ? "en parte" : "sí") : { t: "no", b: true },
+        [...(m.reasons ?? []), ...Object.values(m.outT ?? {}), ...(m.notes ?? [])].join(". ") || "dentro del alcance"]),
+      { caption: "Alcance de cada método para la cuenca", source: `${MC_EDITION}, 3.702.3, 3.702.5, 3.702.6 y 3.702.7; DGA (1995) §1, §3.1.1, §3.1.2, §3.2.1 y §3.2.4. Corrida ${r.adopted.runId}.`, small: true });
+  }
 
   d.h(2, "Tiempo de concentración");
   const f = Object.values(res.tc?.formulas ?? {});
-  if (f.length) d.table([{ head: "Fórmula", w: 3.5 }, { head: "Expresión", w: 6.5 }, { head: "Tc (min)", w: 1.6, align: "right" }],
-    f.map((x) => [x.label, x.expr, fmt(x.min ?? x.raw, "min")]), { caption: "Tiempo de concentración por fórmula (Tabla 3.702.501.A)", source: `${MC_EDITION}, Tabla 3.702.501.A. Corrida ${r.adopted.runId}.` });
+  const sc = (x) => x.scope ?? res.scope?.tc?.[x.id];
+  if (f.length) d.table([{ head: "Fórmula", w: 3 }, { head: "Expresión", w: 4.6 }, { head: "Tc (min)", w: 1.2, align: "right" }, { head: "Aplica", w: 1 }, { head: "Alcance (observación de la tabla)", w: 4.6 }],
+    f.map((x) => [x.label, x.expr, fmt(x.min ?? x.raw, "min"), sc(x) ? (sc(x).applies === false ? { t: "no", b: true } : sc(x).applies ? "sí" : "sin comprobar") : "—", sc(x)?.reason ?? ""]),
+    { caption: "Tiempo de concentración por fórmula y su alcance (Tabla 3.702.501.A)", source: `${MC_EDITION}, Tabla 3.702.501.A y relieve de la Tabla 3.702.503.B. Corrida ${r.adopted.runId}.`, small: true });
   if (res.tc) d.p(`Tc adoptado: ${fmt(res.tc.adopted, "min")} min — ${res.tc.method}.`);
+  if (res.tc?.hu) d.p(`El hidrograma sintético usa Tc = ${fmt(res.tc.hu.min, "min")} min: ${res.tc.hu.note}.`);
   const cn = val("CN");
   if (cn) d.p(`Curva número: CN = ${fmt(cn.value, "-", 1)} — ${cn.method} (${cn.source}).`);
 
@@ -216,7 +228,8 @@ function chapterDesignFlow(d, r) {
   d.h(2, "Caudales de diseño");
   const methods = res.methods ?? [];
   d.table([{ head: "Método", w: 5 }, { head: "Rol", w: 1.8 }, ...Ts.map((T) => ({ head: `Q (T = ${T}) m³/s`, w: 2, align: "right" }))],
-    methods.map((m) => [m.role === "governs" ? { t: m.name, b: true } : m.name, m.role === "governs" ? "gobierna" : "contraste", ...Ts.map((T) => (m.role === "governs" ? { t: fmt(m.values?.[T]?.Q, "m3/s"), b: true } : fmt(m.values?.[T]?.Q, "m3/s")))]),
+    methods.map((m) => [m.role === "governs" ? { t: m.name, b: true } : m.name, m.role === "governs" ? "gobierna" : "contraste",
+      ...Ts.map((T) => (m.values?.[T]?.Q == null ? { t: "fuera de alcance", i: true } : m.role === "governs" ? { t: fmt(m.values[T].Q, "m3/s"), b: true } : fmt(m.values[T].Q, "m3/s")))]),
     { caption: "Caudales por método", source: `Corrida ${r.adopted.runId}.` });
   const qd = Ts.map((T) => val(`q_design_T${T}`)).filter(Boolean);
   if (qd.length) d.p([`Caudales que pasan a la obra: `, ...qd.flatMap((q, k) => [k ? "; " : "", { t: `${q.label.replace(/^Caudal de diseño, /, "")}: ${fmtU(q.value, q.unit)}`, b: true }]), "."]);

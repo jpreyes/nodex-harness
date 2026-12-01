@@ -66,14 +66,14 @@ test("Linsley UH governs for 25–4.500 km², with the basin read from an adopte
   const d = tmp();
   const p = join(d, "caso.hidro.json");
   // a recorded watershed run, as the watershed op would leave it
-  const wsValues = { area: 129.07, channel_length: 17.05, centroid_channel_length: 7.56, channel_slope: 0.103, z_max: 2398, z_min: 604, z_mean: 1300, z_outlet: 604.5, centroid_lat: -31.98 };
+  const wsValues = { area: 129.07, channel_length: 17.05, centroid_channel_length: 7.56, channel_slope: 0.103, z_max: 2398, z_min: 604, z_mean: 1300, z_outlet: 604.5, centroid_lat: -31.98, slope_mean: 0.42 };
   const { manifest } = writeRun({
     store: join(d, ".nxh", "runs"), op: "watershed", caseInfo: { path: p, bytes: Buffer.from("{}") },
     result: { op: "watershed", quality: "ok", values: Object.entries(wsValues).map(([id, value]) => ({ id, value })) },
     status: "ok", error: null, startedAt: new Date(), finishedAt: new Date(), externals: {},
   });
   const out = await run("design_flow", writeCase(d, caseOf(
-    { rainfall: { idfStation: "Illapel", p10d_mm: 90 }, design_flow: { hydroZone: "I", tc: { method: "giandotti" } } },
+    { rainfall: { idfStation: "Illapel", p10d_mm: 90 }, design_flow: { hydroZone: "I", tc: { method: "spanish" } } },
     { watershed: { runId: manifest.runId, justification: "GLO-30, área 0,1 % sobre la oficial" } },
   )));
   assert.equal(out.ok, true, JSON.stringify(out.error));
@@ -81,10 +81,13 @@ test("Linsley UH governs for 25–4.500 km², with the basin read from an adopte
   assert.equal(out.result.basin.A, 129.07);
   assert.ok(near(val(out, "CN"), cnDga(31.98), 1e-9), "DGA envelope by default");
   const m = out.result.methods.find((x) => x.id === "hu_linsley").values[100];
-  const ref = huPeak({ zone: "I", A: 129.07, tc_h: val(out, "tc") / 60, P: m.P_tc, CN: val(out, "CN"), basin: { L: 17.05, Lg: 7.56, S: 0.103 } });
+  // DGA §2.3: the synthetic UH storm lasts the California Tc
+  assert.equal(out.result.tc.hu.min, out.result.tc.formulas.california.min);
+  const ref = huPeak({ zone: "I", A: 129.07, tc_h: out.result.tc.hu.min / 60, P: m.P_tc, CN: val(out, "CN"), basin: { L: 17.05, Lg: 7.56, S: 0.103 } });
   assert.ok(near(val(out, "q_design_T100"), ref.Qp, 1e-12));
-  assert.equal(out.result.quality, "ok", JSON.stringify(out.result.flags));
-  const big = await run("design_flow", writeCase(d, caseOf({ rainfall: { idfStation: "Illapel", T: [100] }, design_flow: { basin: { A_km2: 6000, L_km: 150, Lg_km: 70, S: 0.02, H_m: 3000, Hm_m: 1500, lat: -31 } } }), "big.hidro.json"));
+  assert.deepEqual(out.result.flags.map((f) => f.code), ["hu_beyond_dga_T"], "only the note that T = 150 exceeds the DGA validation");
+  const big = await run("design_flow", writeCase(d, caseOf({ rainfall: { idfStation: "Illapel", T: [100] }, design_flow: { basin: { A_km2: 6000, L_km: 150, Lg_km: 70, S: 0.02, H_m: 3000, Hm_m: 1500, lat: -31 }, tc: { min: 900 } } }), "big.hidro.json"));
+  assert.equal(big.ok, true, JSON.stringify(big.error));
   assert.equal(big.result.governs, null);
   assert.ok(big.result.flags.some((f) => f.code === "basin_too_large"));
 });
@@ -154,4 +157,65 @@ test("gauge: mean daily flows without an instantaneous factor are not used (flag
   assert.equal(b.ok, false);
   assert.match(JSON.stringify(b.error), /gauge\.area_km2/);
   assert.match(JSON.stringify(b.error), /gauge\.source/);
+});
+
+// ------------------------------------------------------------------ scope of methods and Tc formulas (MC-V3, DGA 1995)
+
+import { tcScope, methodScope } from "../engine/src/mc/scope.js";
+
+test("scope of the Tc formulas of Tabla 3.702.501.A", () => {
+  assert.equal(tcScope("california", { A: 129, slopeMean: 0.42 }).applies, true, "mountain basin");
+  assert.equal(tcScope("california", { A: 129, slopeMean: 0.04 }).applies, false, "flat: not a mountain basin");
+  assert.equal(tcScope("california", { A: 129 }).applies, null, "no mean slope: unchecked");
+  assert.equal(tcScope("giandotti", { A: 129, slopeMean: 0.42 }).applies, false, "not a small basin");
+  assert.equal(tcScope("giandotti", { A: 8, slopeMean: 0.2 }).applies, true);
+  assert.equal(tcScope("giandotti", { A: 8, slopeMean: 0.02 }).applies, false, "small but flat");
+  assert.equal(tcScope("scs", { A: 8 }, { landUse: "urban" }).applies, false);
+  assert.equal(tcScope("spanish", { A: 3000 }).applies, true);
+});
+
+test("scope of the flood methods: area, region, T ≤ 100 for the DGA methods, regulation for the synthetic UH", () => {
+  const Ts = [100, 150];
+  assert.equal(methodScope("rational", { A: 24.9, Ts }).applies, true);
+  assert.equal(methodScope("rational", { A: 25, Ts }).applies, false);
+  const vk = methodScope("verni_king", { A: 129, lat: -32, Ts });
+  assert.equal(vk.applies, true); assert.ok(vk.outT[150] && !vk.outT[100], "T = 100 accepted, 150 outside");
+  assert.equal(methodScope("dga_ac", { A: 129, lat: -32, Ts: [200, 300] }).applies, false, "all T above 100");
+  assert.equal(methodScope("dga_ac", { A: 129, lat: -42, Ts }).applies, false, "south of region IX");
+  assert.equal(methodScope("dga_ac", { A: 15, lat: -32, Ts }).applies, false, "under 20 km²");
+  assert.equal(methodScope("hu_linsley", { A: 129, lat: -32, Ts }).applies, true);
+  assert.equal(methodScope("hu_linsley", { A: 129, lat: -20, Ts }).applies, false, "north of region III");
+  assert.equal(methodScope("hu_linsley", { A: 129, lat: -32, Ts, regulated: { flagged: true, cleared: false } }).applies, false);
+  assert.equal(methodScope("hu_linsley", { A: 129, lat: -32, Ts, regulated: { flagged: true, cleared: true, note: "x" } }).applies, true);
+});
+
+test("design_flow applies the scope: rational out above 25 km², DGA methods only for T ≤ 100, UH out with a reservoir", async () => {
+  const d = tmp();
+  const ws = (flags) => writeRun({
+    store: join(d, ".nxh", "runs"), op: "watershed", caseInfo: { path: join(d, "c.hidro.json"), bytes: Buffer.from("{}") },
+    result: { op: "watershed", quality: flags.length ? "verify" : "ok", flags,
+      values: Object.entries({ area: 129.07, channel_length: 17.05, centroid_channel_length: 7.56, channel_slope: 0.103, z_max: 2398, z_min: 604, z_mean: 1300, z_outlet: 604.5, centroid_lat: -31.98, slope_mean: 0.42 }).map(([id, value]) => ({ id, value })) },
+    status: "ok", error: null, startedAt: new Date(), finishedAt: new Date(), externals: {},
+  }).manifest.runId;
+  const inputs = (extra = {}) => ({ rainfall: { idfStation: "Illapel", p10d_mm: 90 }, design_flow: { hydroZone: "I", C10: 0.3, dga: { region: "IV-Choapa", zone: "Kp" }, ...extra } });
+  const a = await run("design_flow", writeCase(d, caseOf(inputs(), { watershed: { runId: ws([]), justification: "x" } }), "a.hidro.json"));
+  assert.equal(a.ok, true, JSON.stringify(a.error));
+  const sc = Object.fromEntries(a.result.scope.methods.map((m) => [m.id, m]));
+  assert.equal(sc.rational.applies, false, "C10 given but 129 km² ≥ 25");
+  assert.ok(!a.result.methods.some((m) => m.id === "rational"));
+  for (const id of ["verni_king", "dga_ac"]) {
+    const m = a.result.methods.find((x) => x.id === id);
+    assert.ok(m.values[100].Q > 0 && m.values[150].Q === null && /100 años/.test(m.values[150].outOfScope));
+  }
+  assert.ok(!a.result.values.some((v) => v.id === "q_dga_ac_T150"));
+  assert.equal(a.result.scope.tc.giandotti.applies, false);
+  assert.ok(!/Giandotti/.test(a.result.tc.method), "the suggested Tc leaves Giandotti out");
+  const flat = "el cauce principal cruza 3,7 km a cota constante";
+  const b = await run("design_flow", writeCase(d, caseOf(inputs(), { watershed: { runId: ws([{ code: "channel_flat_reach", message: flat }]), justification: "x" } }), "b.hidro.json"));
+  assert.equal(b.ok, true, JSON.stringify(b.error));
+  assert.ok(!b.result.methods.some((m) => m.id === "hu_linsley") && b.result.flags.some((f) => f.code === "hu_regulated"));
+  assert.equal(b.result.governs, null);
+  const c = await run("design_flow", writeCase(d, caseOf(inputs({ regulation: { significant: false, justification: "tranque de relaves fuera del cauce activo" } }),
+    { watershed: { runId: ws([{ code: "channel_flat_reach", message: flat }]), justification: "x" } }), "c.hidro.json"));
+  assert.equal(c.result.governs.method, "hu_linsley");
 });
