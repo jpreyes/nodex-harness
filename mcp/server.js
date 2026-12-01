@@ -20,7 +20,8 @@ const INSTRUCTIONS = `nxh — motor hidráulico de nodex-harness (HIDRO-CONTRACT
 - Las decisiones (T, método, Q de diseño) las propones tú, pero solo el ingeniero las escribe en "adopted", con justificación.
 - Si una corrida falla, informa el error; no inventes el resultado.
 - Cuenca (op watershed): muestra al ingeniero los cauces candidatos del snap (área y distancia) y el archivo basin.geojson. Si quality es "verify", explica cada alerta y pide que confirme el cauce (snap.pick con el índice) o que entregue topografía o un polígono (boundary) antes de usar el área para un caudal. Con GLO-30 la primera corrida descarga el DEM y puede tardar minutos.
-- Lluvia (op rainfall): la estación pluviográfica representativa (idfStation) la elige el ingeniero entre las 36 de la Tabla 3.702.402.A; puedes proponer una cercana y de clima similar, pero no la escribas en el caso sin su acuerdo. Si la distribución de frecuencia quedó sugerida, pide que la fije.`;
+- Lluvia (op rainfall): la estación pluviográfica representativa (idfStation) la elige el ingeniero entre las 36 de la Tabla 3.702.402.A; puedes proponer una cercana y de clima similar, pero no la escribas en el caso sin su acuerdo. Si la distribución de frecuencia quedó sugerida, pide que la fije.
+- Datos DGA: usa la op stations para listar las estaciones cercanas y muéstralas al ingeniero con distancia y años de registro; él elige cuál representa el sitio (rainfall.dgaStation, streamflow.station). Los caudales de streamflow son medios diarios, no instantáneos.`;
 
 const storeProps = {
   case: { type: "string", description: "Case file whose folder holds the run store (<case folder>/.nxh/runs)" },
@@ -42,7 +43,7 @@ const TOOLS = [
   },
   {
     name: "hydro_run",
-    description: "Run one op on a case and record it (runId, manifest with hashes). Returns every value with method, source, inputs and assumptions. Ops: normal_depth, watershed (basin at the case's site; may download GLO-30 and take minutes), return_period (Tabla 3.702.2.B), rainfall (design rainfall and IDF, MC-V3 3.702.4).",
+    description: "Run one op on a case and record it (runId, manifest with hashes). Returns every value with method, source, inputs and assumptions. Ops: normal_depth, watershed (basin at the case's site; may download GLO-30 and take minutes), return_period (Tabla 3.702.2.B), rainfall (design rainfall and IDF, MC-V3 3.702.4), stations (nearest DGA gauges), streamflow (frequency of daily-mean flow maxima at a DGA gauge; downloads data).",
     inputSchema: {
       type: "object",
       properties: { op: { type: "string", description: "Op name, see hydro_capabilities" }, case: { type: "string" }, store: storeProps.store },

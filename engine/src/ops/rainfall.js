@@ -1,17 +1,17 @@
 // Op `rainfall` (HIDRO-CONTRACT §4.3): design rainfall and IDF for the case's return
 // periods, from the MC-V3 3.702.4 tables (pluviographic) or from a pluviometric P10D —
-// given, or obtained from a daily series by hydrological year with a completeness filter.
+// given, downloaded for a DGA station, or from a daily series file — by hydrological year
+// with a completeness filter.
 
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, isAbsolute } from "node:path";
-import { importKoi } from "../koi.js";
 import { stationName, MC_EDITION } from "../mc/tables.js";
 import { makeIdf, IDF_MINUTES } from "../mc/idf.js";
-import { returnPeriods } from "../mc/return-period.js";
-import { parseDaily, hydroYearMaxima } from "../hydro/series.js";
+import { periodsForCase } from "../mc/return-period.js";
+import { parseDaily } from "../hydro/series.js";
+import { DISTS, analyzeDaily, fitAnnualMax, frequencyView } from "../hydro/frequency.js";
+import { dailySeries, bna } from "../data/dga.js";
 
-const DISTS = ["normal", "lognormal", "pearson3", "logpearson3", "gumbel", "gamma"];
-const MIN_YEARS = 20; // MC-V3 3.702.3: deseable un mínimo de 20 años de registro
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
 
@@ -21,9 +21,10 @@ function checkInputs(w) {
   if (!isObj(w)) return ['inputs.rainfall is required: at least { "idfStation": "..." }'];
   if (typeof w.idfStation !== "string" || !w.idfStation.trim()) errs.push("idfStation: the representative pluviographic station of Tabla 3.702.402.A");
   if (w.T != null && !(Array.isArray(w.T) && w.T.length && w.T.every((t) => Number.isInteger(t) && t >= 2 && t <= 10000))) errs.push("T: list of return periods in years (integers ≥ 2)");
-  const srcs = ["p10d_mm", "daily", "annualMax"].filter((k) => w[k] != null);
-  if (srcs.length > 1) errs.push(`use only one of p10d_mm, daily, annualMax (got ${srcs.join(", ")})`);
+  const srcs = ["p10d_mm", "dgaStation", "daily", "annualMax"].filter((k) => w[k] != null);
+  if (srcs.length > 1) errs.push(`use only one of p10d_mm, dgaStation, daily, annualMax (got ${srcs.join(", ")})`);
   if (w.p10d_mm != null && !(Number.isFinite(w.p10d_mm) && w.p10d_mm > 0)) errs.push("p10d_mm: mm, > 0");
+  if (w.dgaStation != null && !/^\d{6,8}$/.test(String(w.dgaStation).replace(/\D/g, ""))) errs.push('dgaStation: BNA code of a DGA rain gauge, e.g. "04810001" (see op stations)');
   if (w.daily != null && (typeof w.daily !== "string" || !w.daily)) errs.push("daily: CSV path relative to the case");
   if (w.annualMax != null && !(isObj(w.annualMax) && Object.values(w.annualMax).every((x) => Number.isFinite(x) && x >= 0))) errs.push("annualMax: { year: mm }");
   if (w.minCompleteness != null && !(Number.isFinite(w.minCompleteness) && w.minCompleteness > 0 && w.minCompleteness <= 1)) errs.push("minCompleteness: 0 < x ≤ 1");
@@ -33,7 +34,7 @@ function checkInputs(w) {
 
 export default {
   name: "rainfall",
-  summary: "Lluvia de diseño e IDF (MC-V3 3.702.4): tabla pluviográfica, P10D pluviométrica o serie diaria por año hidrológico; Bell bajo 1 h.",
+  summary: "Lluvia de diseño e IDF (MC-V3 3.702.4): tabla pluviográfica o P10D de una estación DGA descargada (año hidrológico y completitud); Bell bajo 1 h.",
   needsCase: true,
 
   /** @param {{ caseData: any, casePath: string }} ctx */
@@ -43,51 +44,37 @@ export default {
     if (errs.length) reject(errs);
     let station;
     try { station = stationName(w.idfStation); } catch (e) { reject([e.message]); }
-
-    // Return periods: from the case, or from Tabla 3.702.2.B for its structure
-    let Ts = w.T, tSource = "inputs.rainfall.T";
-    if (!Ts) {
-      try {
-        const r = returnPeriods({ type: caseData.structure.type, roadCategory: caseData.structure.roadCategory, culvertClass: caseData.inputs?.return_period?.culvertClass });
-        Ts = [r.T_design, r.T_verification].filter((t) => t != null);
-        tSource = "Tabla 3.702.2.B (op return_period)";
-      } catch (e) {
-        reject([`T: not given and not derivable from the structure — ${e.message}`]);
-      }
-    }
-    Ts = [...new Set(Ts)].sort((a, b) => a - b);
+    const { Ts, source: tSource } = periodsForCase(caseData, w.T);
 
     const flags = [];
     const flag = (code, message) => { if (!flags.some((f) => f.code === code)) flags.push({ code, message }); };
-    let p10d = w.p10d_mm, frequency = null, p10dMethod = "dato del caso (inputs.rainfall.p10d_mm)";
+    let p10d = w.p10d_mm, frequency = null, p10dMethod = "dato del caso (inputs.rainfall.p10d_mm)", externals = {};
+    const minCompleteness = w.minCompleteness ?? 0.8;
 
-    if (w.daily != null || w.annualMax != null) {
-      let series, years = null, discarded = [];
-      if (w.daily != null) {
+    if (w.dgaStation != null || w.daily != null || w.annualMax != null) {
+      let fit, source;
+      if (w.dgaStation != null) {
+        const s = await dailySeries("pr", bna(w.dgaStation));
+        fit = await analyzeDaily(s.rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
+        source = { dgaStation: s.code, hydrologicalYear: "abril–marzo", minCompleteness, ...s.provenance };
+        externals = { dga: { pr: { [s.code]: s.provenance } } };
+        if (s.provenance.overlap.agreement != null && s.provenance.overlap.agreement < 0.95) {
+          flag("sources_disagree", `CR2 y el Explorador coinciden solo en ${(s.provenance.overlap.agreement * 100).toFixed(0)} % de los ${s.provenance.overlap.days} días comunes: revise la serie`);
+        }
+      } else if (w.daily != null) {
         const p = isAbsolute(w.daily) ? w.daily : resolve(dirname(casePath), w.daily);
         if (!existsSync(p)) reject([`daily: file not found: ${w.daily}`]);
-        const { rows } = parseDaily(readFileSync(p, "utf8"));
-        const hy = hydroYearMaxima(rows, { minCompleteness: w.minCompleteness ?? 0.8 });
-        years = hy.years.map(({ year, label, max, maxDate, days, expected, completeness, valid }) => ({ year, label, max, maxDate, days, expected, completeness: +completeness.toFixed(3), valid }));
-        discarded = hy.discarded.map((e) => e.label);
-        series = hy.valid.map((e) => e.max);
+        fit = await analyzeDaily(parseDaily(readFileSync(p, "utf8")).rows, { minCompleteness, distribution: w.distribution, Ts: [10] });
+        source = { daily: w.daily, hydrologicalYear: "abril–marzo", minCompleteness };
       } else {
-        series = Object.values(w.annualMax);
+        fit = await fitAnnualMax(Object.values(w.annualMax), { distribution: w.distribution, Ts: [10] });
+        source = { annualMax: true };
         flag("completeness_unknown", "máximos anuales entregados ya calculados: no se puede verificar el año hidrológico ni la completitud de cada año");
       }
-      if (series.length < 5) reject([`the series has ${series.length} valid years; at least 5 are needed to fit a distribution`]);
-      if (series.length < MIN_YEARS) flag("short_record", `${series.length} años válidos: el MC-V3 (3.702.3) pide de preferencia 20 años o más`);
-      const { analizar } = await importKoi("js/koi/hidro/frecuencia.js");
-      const a = analizar(series, { T: [2, 5, 10, 25, 50, 100] });
-      const dist = w.distribution ?? a.mejor;
-      if (!w.distribution) flag("distribution_suggested", `distribución ${dist} tomada por menor χ² entre las aceptadas: es una sugerencia; fíjela en inputs.rainfall.distribution`);
-      p10d = a.resultados[dist].quantiles[10];
-      p10dMethod = `análisis de frecuencia de ${series.length} máximos anuales de lluvia diaria, distribución ${dist} (koi-flow js/koi/hidro/frecuencia.js)`;
-      frequency = {
-        source: w.daily != null ? { daily: w.daily, hydrologicalYear: "abril–marzo", minCompleteness: w.minCompleteness ?? 0.8 } : { annualMax: true },
-        n: series.length, years, discarded, distribution: dist, suggested: a.mejor, stats: a.stats,
-        fits: Object.fromEntries(Object.entries(a.resultados).map(([k, r]) => [k, { quantiles: r.quantiles, chi2: r.chi2, accepted: r.aceptado, r2: r.r2 }])),
-      };
+      for (const f of fit.flags) flag(f.code, f.message);
+      p10d = fit.quantile(10);
+      p10dMethod = `análisis de frecuencia de ${fit.n} máximos anuales de lluvia diaria, distribución ${fit.distribution} (koi-flow js/koi/hidro/frecuencia.js)`;
+      frequency = { source, ...frequencyView(fit) };
     }
 
     const idf = makeIdf({ station, p10d });
@@ -102,7 +89,7 @@ export default {
     const v = (id, label, value, unit, method) => ({ id, label, value, unit, method, source: base, inputs: used, assumptions });
 
     const values = [];
-    if (idf.pluviometric) values.push({ ...v("p10d", "Lluvia diaria máxima T = 10 años (P10D)", p10d, "mm", p10dMethod), source: w.daily || w.annualMax ? "MC-V3 3.702.3 y 3.702.302" : "dato del caso" });
+    if (idf.pluviometric) values.push({ ...v("p10d", "Lluvia diaria máxima T = 10 años (P10D)", p10d, "mm", p10dMethod), source: frequency ? "MC-V3 3.702.3 y 3.702.302" : "dato del caso" });
     const rows = IDF_MINUTES.map((t) => ({ t_min: t, i: {} }));
     const methods = {};
     for (const T of Ts) {
@@ -136,6 +123,7 @@ export default {
         idf: { unit: "mm/h", station, mode, T: Ts, rows, methods: Object.keys(methods), source: base },
       },
       ...(frequency ? { frequency } : {}),
+      externals,
     };
   },
 };

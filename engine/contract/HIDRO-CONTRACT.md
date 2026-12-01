@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.3.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.4.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.3.0",
+  "contractVersion": "0.4.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -88,6 +88,8 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `watershed` | 0.2.0 | Ver §4.1 | Cuenca aportante en un punto: polígono, cauce principal y morfometría sobre el raster, con los cauces candidatos del snap y las alertas de calidad |
 | `return_period` | 0.3.0 | Ver §4.2 | Períodos de retorno de diseño y de verificación según la Tabla 3.702.2.B, con la vida útil, el riesgo de falla y la revancha |
 | `rainfall` | 0.3.0 | Ver §4.3 | Lluvia de diseño y curva IDF para los T de la obra: P24, P de 1 h y la tabla de intensidades de 5 min a 24 h |
+| `stations` | 0.4.0 | Ver §4.4 | Estaciones pluviométricas y fluviométricas DGA más cercanas al sitio, con distancia, período y años de registro |
+| `streamflow` | 0.4.0 | Ver §4.5 | Caudales máximos medios diarios de una estación fluviométrica DGA: serie por año hidrológico y análisis de frecuencia |
 
 Ops planificadas, todavía fuera del contrato: `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
 
@@ -152,6 +154,7 @@ Lee `structure.type` y `structure.roadCategory` del caso (`primary` = Carreteras
   "T": [100, 150],
   "idfStation": "Quilaco",
   "p10d_mm": 95.0,
+  "dgaStation": "04900002",
   "daily": "datos/pp-diaria.csv",
   "annualMax": { "1990": 81.2, "1991": 64.0 },
   "minCompleteness": 0.8,
@@ -164,13 +167,14 @@ Lee `structure.type` y `structure.roadCategory` del caso (`primary` = Carreteras
 | `T` | Períodos de retorno (años). Si falta, se usan los de `return_period` para la estructura del caso |
 | `idfStation` | Estación pluviográfica representativa de las 36 de la Tabla 3.702.402.A. La elige el ingeniero (3.702.402: zona próxima y de clima similar); el motor no la elige por distancia |
 | `p10d_mm` | Lluvia diaria máxima de 10 años de una estación pluviométrica (mm) |
+| `dgaStation` | Código BNA de una estación pluviométrica DGA (ver `stations`). El motor descarga su serie diaria (§7, Datos DGA) y sigue como con `daily` |
 | `daily` | Serie diaria de una estación pluviométrica (CSV `fecha,valor` en mm; acepta `;` y coma decimal). Se calcula el máximo por **año hidrológico abril–marzo** y se descartan los años con completitud bajo `minCompleteness` (por defecto 0,8). Con los máximos válidos se hace el análisis de frecuencia y se obtiene P10D |
 | `annualMax` | Máximos anuales ya calculados `{año: mm}`. La completitud no se puede verificar y la lluvia queda por verificar |
 | `distribution` | Distribución para P10D: `normal`, `lognormal`, `pearson3`, `logpearson3`, `gumbel` o `gamma`. Si falta, se toma la de menor χ² entre las aceptadas (sugerencia, no adopción) |
 
 **Método.**
 - **Solo `idfStation` (pluviográfico, 3.702.402):** intensidades de la Tabla 3.702.402.A para T = 10, 25, 50 y 100. Entre 10 y 100 años se interpola la tabla en ln T. Fuera de ese rango se escala desde el extremo más cercano con CF(T)/CF(Tref) de la Tabla 3.702.403.B de la misma estación. Así la lluvia crece con T y empalma con la tabla.
-- **Con `p10d_mm`, `daily` o `annualMax` (pluviométrico, 3.702.404):** P(t, T) = 1,1 · CD(t) · CF(T) · P10D (ec. 3.702.404.1), con CD y CF de `idfStation` (Tablas 3.702.403.A y B). Válida de 1 a 24 h.
+- **Con `p10d_mm`, `dgaStation`, `daily` o `annualMax` (pluviométrico, 3.702.404):** P(t, T) = 1,1 · CD(t) · CF(T) · P10D (ec. 3.702.404.1), con CD y CF de `idfStation` (Tablas 3.702.403.A y B). Válida de 1 a 24 h.
 - **Menos de 1 h:** Bell (ec. 3.702.405.1) desde P(1 h, T = 10). Válida de 5 a 120 min y de T = 2 a 100.
 - Entre las duraciones de la tabla, la intensidad se interpola en escala log-log. CF se interpola en ln T. Fuera de la tabla (T > 200, o Bell con T > 100) se extrapola y se marca.
 
@@ -179,6 +183,26 @@ Lee `structure.type` y `structure.roadCategory` del caso (`primary` = Carreteras
 **Alertas** (`flags`, quality `verify`): `T_outside_table`, `bell_outside_range`, `bell_table_mismatch` (Bell da más lluvia bajo 1 h que la tabla en 1 h: su factor de frecuencia difiere del de la estación), `short_record` (menos de 20 años válidos, 3.702.3), `completeness_unknown` (con `annualMax`), `distribution_suggested` (la distribución no está fijada en el caso).
 
 **Fuente de las tablas:** `engine/data/mc-v3-2019.json`, extraído del PDF del MC-V3 2019 con `scripts/extract-mc-tables.py`. El Complemento N°1 (2020) no modifica 3.702. **La edición 2025 del Manual (vigente desde el 01-01-2026) no está verificada.**
+
+### 4.4 `stations`
+
+```json
+"stations": { "variables": ["pr", "qflx"], "n": 8, "radius_km": 100 }
+```
+
+Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` lluvia diaria, `qflx` caudal medio diario): código BNA, nombre, distancia (km), período, años de registro, altitud, cuenca y subcuenca. **No elige:** la estación que representa el sitio la decide el ingeniero. Valor citable: `nearest_<variable>_km`. Tablas en `result.tables.<variable>`.
+
+### 4.5 `streamflow`
+
+```json
+"streamflow": { "station": "04810001", "T": [100, 150], "minCompleteness": 0.8, "distribution": "logpearson3" }
+```
+
+- Descarga la serie de caudal medio diario de la estación (§7), toma el máximo por año hidrológico abril–marzo, descarta los años con completitud bajo `minCompleteness` y ajusta las distribuciones de 3.702.302 (análisis de frecuencia de koi-flow).
+- `T`: si falta, los de la Tabla 3.702.2.B para la estructura del caso.
+- **Valores:** `n_years` y `qmd_T<T>` (m³/s, caudal **medio diario** máximo para cada T). No es el máximo instantáneo: el factor de conversión corresponde a `design_flow`.
+- `result.station` (nombre, coordenadas, cuenca) y `result.frequency` (años, descartados, cuantiles de cada distribución, χ² y la procedencia de la serie).
+- **Alertas:** `short_record`, `distribution_suggested`, `explorer_rounded` (días tomados del Explorador, que redondea a 0,1 m³/s), `sources_disagree` (CR2 y el Explorador coinciden en menos del 95 % de los días comunes), `long_extrapolation` (T mayor que el doble del registro).
 
 ## 5. Respuesta de `run`
 
@@ -217,10 +241,17 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 - **koi-flow** está fijado como submódulo en `vendor/koi-flow`. El manifiesto registra el commit en uso y si coincide con el fijado.
 - **Python** (solo `watershed`): pysheds, rasterio, shapely y pyproj, con las versiones de `engine/py/requirements.txt`. El motor usa `NXH_PYTHON` si está definido; si no, `.venv` del repo; si no, `python`. El manifiesto registra la versión de Python y de cada paquete.
 - **Copernicus DEM GLO-30** se lee desde AWS Open Data y se guarda en `<carpeta del caso>/.nxh/cache/`. El resultado lleva su atribución.
+- **Datos DGA** (`stations`, `streamflow`, `rainfall.dgaStation`): el motor los descarga solo, sin intervención.
+  - **Historia:** compilación CR2 de los registros DGA (`cr2_prDaily_2020`, `cr2_qflxDaily_2020`, hasta marzo de 2020), un ZIP por variable desde https://www.cr2.cl.
+  - **Actualización:** Explorador Climático CR2 (https://explorador.cr2.cl), por estación. La lluvia llega al presente; el caudal ahí termina a mediados de 2020 y viene redondeado a 0,1 m³/s.
+  - **Unión:** CR2 manda en cada día que tiene; el Explorador completa los días que faltan. Donde ambos tienen dato se mide la coincidencia y se informa.
+  - **Caché:** `$NXH_CACHE` o `~/.nxh/cache/dga/`. El ZIP de CR2 se baja una vez; la serie del Explorador se renueva cada 30 días. El manifiesto registra archivo, SHA-256, fecha de descarga y días aportados por cada fuente.
+  - **No se usan** el portal SNIA de la DGA (exige reCAPTCHA) ni su red en tiempo real (exige cuenta). Por eso no hay caudales diarios posteriores a 2020.
 - Desde aquí koi-flow no se modifica. Una corrección suya se hace en su repo y llega aquí subiendo el commit fijado.
 
 ## 8. Registro de cambios
 
+- **0.4.0** (2026-12-01): ops `stations` y `streamflow`; `rainfall.dgaStation`; descarga automática de datos DGA (CR2 + Explorador).
 - **0.3.0** (2026-12-01): ops `return_period` y `rainfall`; `result.tables`. Tablas del MC-V3 2019 en `engine/data/`.
 - **0.2.0** (2026-12-01): op `watershed`; archivos de resultado en `outputs`; externo Python. El formato del caso no cambia (`hidro/0.1`).
 - **0.1.0** (2026-12-01): primera versión. Caso, manifiesto, `capabilities`, `validate`, `runs`, `query` y la op `normal_depth`.

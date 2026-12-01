@@ -7,6 +7,21 @@ const RP = MC.return_periods;
 const reject = (msg) => { throw Object.assign(new Error(msg), { inputErrors: [msg] }); };
 
 /**
+ * Return periods an op works with: the ones the case gives, else design and verification of
+ * Tabla 3.702.2.B for the case's structure. @param {any} caseData @param {number[]|undefined} given
+ * @returns {{ Ts: number[], source: string }}
+ */
+export function periodsForCase(caseData, given) {
+  if (given) return { Ts: [...new Set(given)].sort((a, b) => a - b), source: "dado en el caso" };
+  try {
+    const r = returnPeriods({ type: caseData.structure.type, roadCategory: caseData.structure.roadCategory, culvertClass: caseData.inputs?.return_period?.culvertClass });
+    return { Ts: [r.T_design, r.T_verification].filter((t) => t != null), source: "Tabla 3.702.2.B (op return_period)" };
+  } catch (e) {
+    reject(`T: not given and not derivable from the structure — ${e.message}`);
+  }
+}
+
+/**
  * @param {{ type: string, roadCategory?: string, culvertClass?: string }} q
  * @returns {{ row: any, route: "carreteras"|"caminos", T_design: number, T_verification: number|null,
  *             life_years: number, risk_design: number, risk_verification: number|null,
