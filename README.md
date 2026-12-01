@@ -84,7 +84,7 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 - Cada corrida queda en `<carpeta del caso>/.nxh/runs/<runId>/`, con el caso exacto, el resultado y sus hashes.
 - `nxh query <runId> <valueId>` lee un valor guardado sin volver a correr.
 
-**Desde Claude:** el repo trae `.mcp.json`, así que Claude Code abierto en esta carpeta ve las tools `hydro_*`. En otra carpeta de trabajo:
+**Desde Claude:** el repo trae `.mcp.json`, así que Claude Code abierto en esta carpeta ve las tools `hydro_*` (la primera vez pide aprobar el servidor `nxh`): correr ops, leer corridas y valores, ver la cadena adoptada (`hydro_case_status`), adoptar una corrida con justificación (`hydro_adopt`, con `dry_run` para ver el cambio antes), la red de corridas antiguas (`hydro_streams`), importar HEC-RAS (`hydro_import_hecras`) y pasar al tramo los puntos de una corrida `profiles` (`hydro_reach_apply`). En otra carpeta de trabajo:
 
 ```json
 { "mcpServers": { "nxh": { "command": "node", "args": ["<ruta>/nodex-harness/mcp/server.js"] } } }
