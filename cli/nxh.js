@@ -6,6 +6,7 @@ import { resolve, join, dirname, basename } from "node:path";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { capabilities, validate, run, runs, show, query, defaultStore, CASE_TAG } from "../engine/src/index.js";
 import { hecrasCase } from "../engine/src/import/hecras.js";
+import { startMapServer, openBrowser } from "./map/server.js";
 
 const USAGE = `usage: nxh <command> [--json]
 
@@ -23,14 +24,19 @@ commands:
                 [--river <name>] [--reach <name>] [--out <case.hidro.json>]
                                      inputs.bridge from a HEC-RAS text model; with --out writes the
                                      case (an existing one keeps everything but inputs.bridge),
-                                     without it prints the case`;
+                                     without it prints the case
+  map <case.hidro.json> [--port <n>] [--no-open]
+                                     local viewer (127.0.0.1) of the case's watershed runs: the DEM's
+                                     D8 streams, basin and outlet over satellite imagery; pin the outlet
+                                     on a DEM stream (re-runs watershed) and adopt a run with a
+                                     justification. Writes only the case and its run store`;
 
 /** @param {string[]} argv */
 function parse(argv) {
   const pos = [], flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "-h" || a === "--help") flags[a.replace(/^-+/, "")] = true;
+    if (a === "--json" || a === "-h" || a === "--help" || a === "--no-open") flags[a.replace(/^-+/, "")] = true;
     else if (a.startsWith("--")) flags[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -158,6 +164,22 @@ async function main() {
       if (rest.length < 2) { console.error(USAGE); return 2; }
       out = query(storeOf(), rest[0], rest[1]);
       break;
+    case "map": {
+      if (!rest[0]) { console.error(USAGE); return 2; }
+      const port = flags.port != null ? Number(flags.port) : 8765;
+      if (!Number.isInteger(port) || port < 0 || port > 65535) { console.error("--port: an integer 0 to 65535"); return 2; }
+      const casePath = resolve(rest[0]);
+      const v = validate(casePath);
+      if (!v.ok) { human("validate", v); return 2; }
+      const srv = await startMapServer({ casePath, port, log: (m) => console.error(m) });
+      console.log(`nxh map: ${srv.url}  (caso ${casePath}; Ctrl+C para cerrar)`);
+      if (!flags["no-open"]) openBrowser(srv.url);
+      return new Promise((done) => {
+        const stop = () => srv.close().then(() => done(0));
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+      });
+    }
     case "import":
       if (rest[0] !== "hecras" || !rest[1]) { console.error(USAGE); return 2; }
       key = "import hecras";

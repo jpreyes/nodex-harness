@@ -1,0 +1,258 @@
+// `nxh map <case>` — local viewer of the watershed runs of one case: the D8 stream network of the
+// DEM (streams.geojson), the basin, the snap candidates and the outlet, over satellite imagery.
+// The engineer pins the outlet on a DEM stream (inputs.watershed.outlet with the network's window,
+// HIDRO-CONTRACT §4.1) and adopts a run (adopted.watershed with a justification).
+//
+// A tiny http server with no dependencies, bound to 127.0.0.1. It writes only the case file (on the
+// engineer's explicit action) and, through the engine, its run store.
+
+import { createServer } from "node:http";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join, resolve, basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { run, show, defaultStore, CONTRACT_VERSION } from "../../engine/src/index.js";
+import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const STATIC = {
+  "/": { file: "page.html", type: "text/html; charset=utf-8" },
+  "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+};
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://unpkg.com",
+  "style-src 'self' 'unsafe-inline' https://unpkg.com",
+  "img-src 'self' data: https://server.arcgisonline.com https://tile.openstreetmap.org https://unpkg.com",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+const MAX_BODY = 64 * 1024;
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const num = (v) => typeof v === "number" && Number.isFinite(v);
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+/** Read the case file; keeps its bytes to restore them and its line ending to write it back alike. */
+function readCaseFile(casePath) {
+  const bytes = readFileSync(casePath);
+  const text = bytes.toString("utf8").replace(/^﻿/, "");
+  let data;
+  try { data = JSON.parse(text); } catch (e) { throw new HttpError(422, `el caso no es JSON válido: ${e.message}`); }
+  if (!isObj(data)) throw new HttpError(422, "el caso no es un objeto JSON");
+  return { bytes, data, eol: text.includes("\r\n") ? "\r\n" : "\n" };
+}
+
+function writeCaseFile(casePath, data, eol) {
+  const text = JSON.stringify(data, null, 2) + "\n";
+  writeFileSync(casePath, eol === "\r\n" ? text.replace(/\n/g, "\r\n") : text);
+}
+
+const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
+
+/** Watershed runs of the case's store, newest first, with what the run selector shows. */
+function watershedRuns(store, adoptedId) {
+  return listRuns(store).filter((m) => m.op === "watershed").map((m) => {
+    const r = m.status === "ok" ? readJson(join(store, m.runId, "result.json")) : null;
+    const snap = readJson(join(store, m.runId, "case.snapshot.json"));
+    return {
+      runId: m.runId,
+      startedAt: m.startedAt,
+      status: m.status,
+      error: m.error?.message ?? null,
+      area_km2: r?.values?.find((v) => v.id === "area")?.value ?? null,
+      quality: r?.quality ?? null,
+      flags: (r?.flags ?? []).map((f) => f.code),
+      mode: r?.mode ?? null,
+      pinned: !!(r?.outlet?.pinned ?? snap?.inputs?.watershed?.outlet?.window_km != null),
+      streams: m.outputs.some((o) => o.role === "streams"),
+      adopted: m.runId === adoptedId,
+    };
+  });
+}
+
+/** One run for the map: result essentials and its GeoJSON files (only when the hashes match). */
+function runDetail(store, runId) {
+  const s = show(store, runId);
+  if (!s.ok) throw new HttpError(404, s.error.message);
+  const m = s.manifest;
+  const out = { runId, status: m.status, intact: s.intact, startedAt: m.startedAt, error: m.error?.message ?? null, basin: null, streams: null, result: null };
+  if (m.status !== "ok") return out;
+  const r = s.result;
+  out.result = {
+    mode: r.mode, quality: r.quality, flags: r.flags ?? [],
+    values: (r.values ?? []).map(({ id, label, value, unit }) => ({ id, label, value, unit })),
+    outlet: r.outlet, network: r.network ?? null,
+    dem: r.dem ? { name: r.dem.name, source: r.dem.source, file: r.dem.file ?? null, resolution_m: r.dem.resolution_m, crs: r.dem.crs, window_km: r.dem.window_km, expansions: r.dem.expansions } : null,
+    inputs: r.values?.[0]?.inputs ?? null,
+  };
+  for (const f of s.files) {
+    if (f.role === "basin" || f.role === "streams") out[f.role] = readJson(f.path);
+  }
+  return out;
+}
+
+function checkOutletBody(b) {
+  const errs = [];
+  if (!isObj(b)) return ["cuerpo: { lon, lat, window_km, window_center: { lon, lat } }"];
+  if (!num(b.lon) || b.lon < -180 || b.lon > 180) errs.push("lon: longitud WGS84");
+  if (!num(b.lat) || b.lat < -90 || b.lat > 90) errs.push("lat: latitud WGS84");
+  if (!num(b.window_km) || b.window_km <= 0 || b.window_km > 400) errs.push("window_km: km, > 0 y ≤ 400 (el de la red)");
+  if (b.window_center != null && (!isObj(b.window_center) || !num(b.window_center.lon) || !num(b.window_center.lat))) errs.push("window_center: { lon, lat } (el de la red)");
+  return errs;
+}
+
+/**
+ * Start the viewer. Resolves once it listens.
+ * @param {{ casePath: string, port?: number, host?: string, log?: (s: string) => void }} opts
+ * @returns {Promise<{ server: import("node:http").Server, url: string, port: number, close: () => Promise<void> }>}
+ */
+export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = () => {} }) {
+  const CASE = resolve(casePath);
+  if (!existsSync(CASE)) return Promise.reject(new Error(`case not found: ${CASE}`));
+  const STORE = defaultStore(CASE);
+  let job = null; // the watershed run in progress: { startedAt, lon, lat }
+
+  async function api(req, url) {
+    const route = `${req.method} ${url.pathname}`;
+    if (route === "GET /api/state") {
+      const { data } = readCaseFile(CASE);
+      const adopted = isObj(data.adopted?.watershed) ? data.adopted.watershed : null;
+      const runs = watershedRuns(STORE, adopted?.runId);
+      const want = url.searchParams.get("run");
+      if (want && !RUN_ID_RE.test(want)) throw new HttpError(400, "run: no es un runId");
+      // by default: the adopted run if it has the D8 network, else the newest one that has it
+      const okRuns = runs.filter((r) => r.status === "ok");
+      const sel = want ?? (okRuns.find((r) => r.adopted && r.streams) ?? okRuns.find((r) => r.streams) ?? okRuns.find((r) => r.adopted) ?? okRuns[0] ?? runs[0])?.runId ?? null;
+      return {
+        ok: true,
+        contractVersion: CONTRACT_VERSION,
+        case: { file: basename(CASE), name: data.name ?? null, site: data.site ?? null, structure: data.structure?.type ?? null },
+        watershed: data.inputs?.watershed ?? null,
+        adopted,
+        job: job ? { startedAt: job.startedAt } : null,
+        runs,
+        selected: sel,
+        run: sel ? runDetail(STORE, sel) : null,
+      };
+    }
+    if (route === "POST /api/outlet") {
+      const b = await body(req);
+      const errs = checkOutletBody(b);
+      if (errs.length) throw new HttpError(400, errs.join("; "));
+      if (job) throw new HttpError(409, "ya hay una corrida de cuenca en curso");
+      const { bytes, data, eol } = readCaseFile(CASE);
+      const next = structuredClone(data);
+      if (!isObj(next.inputs)) next.inputs = {};
+      if (!isObj(next.inputs.watershed)) next.inputs.watershed = {};
+      const center = b.window_center ?? data.site;
+      next.inputs.watershed.outlet = { lon: b.lon, lat: b.lat, window_km: b.window_km, ...(center ? { window_center: { lon: center.lon, lat: center.lat } } : {}) };
+      job = { startedAt: new Date().toISOString() };
+      try {
+        writeCaseFile(CASE, next, eol);
+        log(`exutorio fijado en (${b.lon}, ${b.lat}), ventana ${b.window_km} km: corriendo watershed…`);
+        const out = await run("watershed", CASE);
+        if (!out.ok) {
+          // a failed pin (off-stream, truncated, bad input) leaves the case as it was; the failed run stays recorded
+          writeFileSync(CASE, bytes);
+          log(`watershed falló (${out.runId ?? "sin corrida"}): ${out.error?.message ?? JSON.stringify(out.errors)}`);
+          return { ok: false, runId: out.runId ?? null, restored: true, error: out.error?.message ?? (out.errors ?? []).map((e) => `${e.path}: ${e.message}`).join("; ") };
+        }
+        log(`watershed ${out.runId}: ${out.result.values.find((v) => v.id === "area")?.value} km²`);
+        return { ok: true, runId: out.runId, quality: out.result.quality };
+      } finally {
+        job = null;
+      }
+    }
+    if (route === "POST /api/adopt") {
+      const b = await body(req);
+      if (!isObj(b)) throw new HttpError(400, "cuerpo: { runId, justification }");
+      if (typeof b.runId !== "string" || !RUN_ID_RE.test(b.runId)) throw new HttpError(400, "runId: no es un runId");
+      const just = typeof b.justification === "string" ? b.justification.trim() : "";
+      if (!just) throw new HttpError(400, "justification: la adopción necesita una justificación escrita");
+      if (just.length > 4000) throw new HttpError(400, "justification: 4000 caracteres como máximo");
+      const s = show(STORE, b.runId);
+      if (!s.ok) throw new HttpError(404, s.error.message);
+      if (s.manifest.op !== "watershed" || s.manifest.status !== "ok") throw new HttpError(400, `la corrida ${b.runId} no es una corrida de cuenca terminada`);
+      if (!s.intact) throw new HttpError(409, `la corrida ${b.runId} no está íntegra (sus hashes no coinciden)`);
+      const { data, eol } = readCaseFile(CASE);
+      const next = structuredClone(data);
+      if (!isObj(next.adopted)) next.adopted = {};
+      next.adopted.watershed = { runId: b.runId, justification: just };
+      writeCaseFile(CASE, next, eol);
+      log(`adoptada la cuenca ${b.runId}`);
+      return { ok: true, adopted: next.adopted.watershed };
+    }
+    throw new HttpError(404, "no existe esa ruta");
+  }
+
+  const server = createServer(async (req, res) => {
+    const send = (status, type, payload, extra = {}) => {
+      res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", ...extra });
+      res.end(payload);
+    };
+    const sendJson = (status, obj) => send(status, "application/json; charset=utf-8", JSON.stringify(obj));
+    try {
+      const port_ = server.address().port;
+      // DNS rebinding: only the loopback names, on our port
+      const okHosts = [`127.0.0.1:${port_}`, `localhost:${port_}`];
+      if (!okHosts.includes(String(req.headers.host ?? "").toLowerCase())) return sendJson(403, { ok: false, error: "Host no permitido" });
+      if (req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin != null && !okHosts.map((h) => `http://${h}`).includes(String(origin).toLowerCase())) return sendJson(403, { ok: false, error: "Origin no permitido" });
+        if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) return sendJson(415, { ok: false, error: "Content-Type debe ser application/json" });
+      }
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      if (url.pathname.startsWith("/api/")) return sendJson(200, await api(req, url));
+      const st = req.method === "GET" ? STATIC[url.pathname] : null;
+      if (!st) return sendJson(404, { ok: false, error: "no existe" });
+      return send(200, st.type, readFileSync(join(HERE, st.file)), { "Content-Security-Policy": CSP, "X-Frame-Options": "DENY" });
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) log(`error: ${e?.stack ?? e}`);
+      return sendJson(status, { ok: false, error: e?.message ?? String(e) });
+    }
+  });
+
+  return new Promise((resolveP, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      const p = server.address().port;
+      resolveP({ server, port: p, url: `http://127.0.0.1:${p}/`, close: () => new Promise((r) => server.close(() => r())) });
+    });
+  });
+}
+
+/** JSON request body, at most MAX_BODY bytes. */
+function body(req) {
+  return new Promise((resolveP, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new HttpError(413, "cuerpo demasiado grande")); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try { resolveP(JSON.parse(Buffer.concat(chunks).toString("utf8") || "null")); }
+      catch { reject(new HttpError(400, "el cuerpo no es JSON")); }
+    });
+    req.on("error", reject);
+  });
+}
+
+/** Open the page in the default browser (best effort). @param {string} url */
+export function openBrowser(url) {
+  const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+    : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", () => {});
+    child.unref();
+  } catch { /* the URL is printed anyway */ }
+}
