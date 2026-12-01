@@ -25,18 +25,21 @@ const STAGES = [
   { key: "bridge", op: "bridge", title: "Puente" },
 ];
 // inputs of the case each stage depends on (to detect a run older than the case it is reported in)
-const DEPENDS = {
+// The inputs each stage depends on: a run older than the case it is reported in is stale (also used by
+// `nxh case status`, cli/case.js).
+export const DEPENDS = {
   watershed: (c) => ({ site: c.site, w: c.inputs?.watershed }),
   streamflow: (c) => ({ s: c.structure, w: c.inputs?.streamflow }),
   design_flow: (c) => ({ s: c.structure, d: c.inputs?.design_flow, r: c.inputs?.rainfall, rp: c.inputs?.return_period }),
   // with fromReach the sections live in inputs.reach: what the hydraulics read from it counts too (not the map lines)
   culvert: (c) => ({ s: c.structure, w: c.inputs?.culvert, rp: c.inputs?.return_period, ...(c.inputs?.culvert?.fromReach ? { reach: hydraulicReach(c.inputs?.reach) } : {}) }),
   bridge: (c) => ({ s: c.structure, w: c.inputs?.bridge, ...(c.inputs?.bridge?.fromReach ? { reach: hydraulicReach(c.inputs?.reach) } : {}) }),
+  terrain: (c) => ({ t: c.inputs?.terrain }),
 };
 
 // ------------------------------------------------------------------ number formatting (es-CL)
 
-const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(",")}]` : isObj(v) ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}` : JSON.stringify(v ?? null));
+export const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(",")}]` : isObj(v) ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}` : JSON.stringify(v ?? null));
 export const unitText = (u) => (u == null || u === "-" ? "—" : String(u).replace("m3/s", "m³/s").replace("km2", "km²").replace("m2", "m²").replace("m3", "m³"));
 function decimals(v, unit) {
   const a = Math.abs(v);

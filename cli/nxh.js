@@ -9,6 +9,8 @@ import { hecrasCase, hecrasReachCase } from "../engine/src/import/hecras.js";
 import { applyProfiles } from "../engine/src/reach/reach.js";
 import { createHash } from "node:crypto";
 import { startMapServer, openBrowser } from "./map/server.js";
+import { adoptRun, newCase, caseStatus } from "./case.js";
+import { streams as streamsCmd, printStreams } from "./streams.js";
 
 const USAGE = `usage: nxh <command> [--json]
 
@@ -22,7 +24,7 @@ commands:
   runs show <runId> [--store <dir> | --case <case>]
   query <runId> <valueId> [--store <dir> | --case <case>]
                                      read one cited value from a stored run, no re-run
-  import hecras <geometry.gNN> [--flow <f.fNN>] [--bridge <river station>] [--profile <name>]
+  import hecras <geometry.gNN> [--flow <f.fNN>] [--bridge <river station>] [--profile <name>] [--results <model.RASexport.sdf>]
                 [--river <name>] [--reach <name>] [--out <case.hidro.json>]
                                      inputs.bridge from a HEC-RAS text model; with --out writes the
                                      case (an existing one keeps everything but inputs.bridge),
@@ -33,6 +35,19 @@ commands:
   reach apply <profilesRunId> --case <case.hidro.json>
                                      write the ground points of a profiles run (DEM or survey) into
                                      inputs.reach.sections, with the run as their provenance
+  adopt <op> <runId> --case <case.hidro.json> --justification "<text>" [--dry-run]
+                                     adopted.<op> = { runId, justification } (watershed, streamflow,
+                                     design_flow, culvert, bridge, terrain); the run must be intact and
+                                     ok. --dry-run writes nothing and returns the proposed case text
+  case new <case.hidro.json> --name <name> --type <culvert|bridge|…> [--road primary|collector]
+           [--lon <deg> --lat <deg> [--label <text>]]
+                                     a minimal valid case; never overwrites
+  case status <case.hidro.json>      the adopted chain: each stage's run, state (ok, verify, stale,
+                                     broken…), key values, chain issues and the latest memoria
+  streams <case.hidro.json> [--run <runId> | --all] [--force]
+                                     D8 network of older watershed runs that have none, for the run's
+                                     own DEM window, kept in .nxh/derived/streams (outside the run and
+                                     its hashes); nxh map shows it and pins the outlet on it
   map <case.hidro.json> [--port <n>] [--no-open]
                                      local viewer (127.0.0.1) of the case's watershed runs: the DEM's
                                      D8 streams, basin and outlet over satellite imagery; pin the outlet
@@ -47,7 +62,7 @@ function parse(argv) {
   const pos = [], flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json" || a === "-h" || a === "--help" || a === "--no-open" || a === "--to-reach") flags[a.replace(/^-+/, "")] = true;
+    if (a === "--json" || a === "-h" || a === "--help" || a === "--no-open" || a === "--to-reach" || a === "--dry-run" || a === "--all" || a === "--force") flags[a.replace(/^-+/, "")] = true;
     else if (a.startsWith("--")) flags[a.slice(2)] = argv[++i];
     else pos.push(a);
   }
@@ -122,6 +137,21 @@ function human(cmd, out) {
       console.log(`${out.case}: ${out.applied.length} sección(es) con los puntos de ${out.runId} (${out.applied.join(", ")})`);
       for (const x of out.skipped) console.log(`⚠ ${x.id}: ${x.why}`);
       break;
+    case "adopt":
+      console.log(`${out.dryRun ? "(sin escribir) " : ""}adopted.${out.op} = ${out.adopted.runId}${out.previous ? ` (antes ${out.previous.runId})` : ""} — ${out.case}`);
+      break;
+    case "case new":
+      console.log(`escrito: ${out.case}`);
+      break;
+    case "case status":
+      console.log(`${out.name ?? "?"} · ${out.structure?.type ?? "?"} · contrato ${out.contractVersion}`);
+      for (const s of [...out.stages, ...out.aux.filter((a) => a.adopted || a.latest)]) {
+        console.log(`  ${s.label.padEnd(26)} ${s.state.padEnd(9)} ${s.adopted?.runId ?? (s.latest ? `(última ${s.latest.runId})` : "—")}`);
+        for (const v of s.values) console.log(`      ${v.label.padEnd(34)} ${fmt(v.value).padStart(10)} ${v.unit}`);
+        for (const i of s.issues) console.log(`      ⚠ ${i}`);
+      }
+      if (out.report) console.log(`  memoria: ${out.report.runId}${out.report.draft ? " (BORRADOR)" : ""} ${out.report.file ?? ""}`);
+      break;
     case "query": {
       const v = out.value;
       console.log(`${out.runId} · ${v.label}: ${fmt(v.value)} ${v.unit}  [${v.method} — ${v.source}]${out.intact ? "" : "  ⚠ hash mismatch"}`);
@@ -146,6 +176,7 @@ function importHecras(geomPath, flags) {
     const base = outPath && existsSync(outPath) ? JSON.parse(readFileSync(outPath, "utf8")) : null;
     const make = flags["to-reach"] ? hecrasReachCase : hecrasCase;
     const r = make(geom, flow, { crs: flags.crs ?? null, axis: base?.inputs?.reach?.axis ?? null, bridge: flags.bridge, profile: flags.profile, river: flags.river, reach: flags.reach, base, caseTag: CASE_TAG,
+      results: flags.results ? read(flags.results, "resultados") : null, resultsFile: flags.results ? basename(flags.results) : null,
       source: { geometry: basename(geomPath), sha256: createHash("sha256").update(readFileSync(resolve(geomPath))).digest("hex"), flow: flags.flow ? basename(flags.flow) : null } });
     if (!outPath) return { ok: true, case: null, ...r };
     writeFileSync(outPath, JSON.stringify(r.caseData, null, 2) + "\n");
@@ -218,6 +249,24 @@ async function main() {
       key = "reach apply";
       out = reachApply(rest[1], flags.case);
       break;
+    }
+    case "adopt":
+      if (rest.length < 2) { console.error(USAGE); return 2; }
+      out = adoptRun({ casePath: flags.case, op: rest[0], runId: rest[1], justification: flags.justification, dryRun: !!flags["dry-run"] });
+      break;
+    case "case":
+      key = `case ${rest[0]}`;
+      if (rest[0] === "status" && rest[1]) out = caseStatus(rest[1]);
+      else if (rest[0] === "new" && rest[1]) {
+        const num = (x) => (x == null ? undefined : Number(x));
+        out = newCase({ casePath: rest[1], name: flags.name, type: flags.type, roadCategory: flags.road, lon: num(flags.lon), lat: num(flags.lat), label: flags.label });
+      } else { console.error(USAGE); return 2; }
+      break;
+    case "streams": {
+      if (!rest[0]) { console.error(USAGE); return 2; }
+      const o = await streamsCmd(rest, flags);
+      if (flags.json) { const { exitCode, ...b } = o; process.stdout.write(JSON.stringify(b, null, 2) + "\n"); } else printStreams(o);
+      return o.exitCode ?? (o.ok ? 0 : 1);
     }
     case "import":
       if (rest[0] !== "hecras" || !rest[1]) { console.error(USAGE); return 2; }

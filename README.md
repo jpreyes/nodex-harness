@@ -50,6 +50,10 @@ node cli/nxh.js import hecras modelo.g01 --flow modelo.f01 --to-reach --crs EPSG
 node cli/nxh.js run terrain puente.hidro.json                    # superficie del cauce desde un plano CAD (DWG/DXF) fusionada con el DEM
 node cli/nxh.js run profiles puente.hidro.json                   # perfiles de las secciones del tramo (DEM, levantamiento o superficie CAD)
 node cli/nxh.js reach apply <runId> --case puente.hidro.json     # los puntos de esa corrida al tramo, con su procedencia
+node cli/nxh.js case new puente.hidro.json --name "Puente X" --type bridge --lon -71.07 --lat -31.95   # caso mínimo
+node cli/nxh.js adopt watershed <runId> --case puente.hidro.json --justification "…"              # adoptar una corrida
+node cli/nxh.js case status puente.hidro.json                       # la cadena adoptada, etapa por etapa
+node cli/nxh.js streams puente.hidro.json                           # red D8 de corridas de cuenca anteriores
 ```
 
 Para el caudal de diseño, el ingeniero adopta la cuenca en el caso (`adopted.watershed` con el `runId` de la corrida de cuenca y una justificación) y corre `design_flow`. La op aplica el método que el MC-V3 asigna según el área (Racional bajo 25 km², hidrograma unitario sintético tipo Linsley entre 25 y 4.500 km²), calcula el Tc con las cuatro fórmulas de la Tabla 3.702.501.A y muestra Verni-King y DGA-AC como contraste. El caudal de diseño lo adopta el ingeniero.
