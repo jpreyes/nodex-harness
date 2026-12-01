@@ -1,7 +1,12 @@
 // Culvert hydraulics — MC-V3 3.703.3 (procedure taken by the MC from FHWA HDS-5 and HYDRAIN).
-//   inlet control:  ec. 3.703.303(1).1, FHWA 5th-degree polynomials of Tabla 3.703.303.A (codes 1–10)
-//   outlet control: ecs. 3.703.304(1).1 and 3.703.304(2).1, H1 = TW or max(TW, (hc + D)/2)
-//   outlet velocity: 3.703.301(4) — normal depth (inlet control) or the flow area at the outlet
+//   inlet control:  ec. 3.703.303(1).1, FHWA 5th-degree polynomials of Tabla 3.703.303.A (codes 1–10),
+//                   slope term +0,7·i for the mitered inlet (HDS-5 App. A)
+//   outlet control: barrel full at the outlet → ecs. 3.703.304(1).1 and 3.703.304(2).1 (H1 = TW or
+//                   max(TW, (hc + D)/2)); partly full → energy balance over the water-surface profile
+//                   in the barrel (HDS-5 §3.2), or the approximate method when it is larger and valid
+//                   (He ≥ 0,75·D, 3.703.304(2))
+//   outlet velocity: 3.703.301(4) — normal depth (inlet control, or a steep barrel with a free
+//                   outlet) or the flow area at the outlet
 //   He = the larger of the two; the control is the one that gives it (3.703.301).
 // SI units: Q m³/s, D (diameter or box height) m, B m, L m, slope m/m. Per barrel; identical
 // barrels in parallel share the headwater and each carries Q/N.
@@ -43,23 +48,72 @@ export function normalDepth(shape, Q, g, n, S) {
   return (lo + hi) / 2;
 }
 
+// Slope term of the inlet-control equation: −0,5·i (ec. 3.703.303(1).1), except mitered inlets,
+// where FHWA HDS-5 (2012, Appendix A, eqs. A.1–A.3, Ks) uses +0,7·i. Code 5 is the mitered CMP.
+const MITERED = new Set(["5"]);
+export const slopeCoefficient = (code) => (MITERED.has(String(code)) ? 0.7 : -0.5);
+
 /** Inlet control headwater, ec. 3.703.303(1).1. */
 export function inletControl(code, Q, g, S) {
   const k = INLET_CODES[String(code)];
   const F = k.shape === "box" ? Q / (g.B * g.D ** 1.5) : Q / g.D ** 2.5;
   const x = T.inlet_polynomial.z * F;
   const [a, b, c, d, e, f] = k.c;
-  const HeD = a + b * x + c * x ** 2 + d * x ** 3 + e * x ** 4 + f * x ** 5 - 0.5 * S;
+  const HeD = a + b * x + c * x ** 2 + d * x ** 3 + e * x ** 4 + f * x ** 5 + slopeCoefficient(code) * S;
   const [lo, hi] = T.inlet_polynomial.valid_he_over_d;
   return { He: HeD * g.D, HeD, F, inRange: HeD >= lo && HeD <= hi };
 }
 
-/** Outlet control headwater, ecs. 3.703.304(1).1 and 3.703.304(2).1. */
+/** Outlet control headwater by the approximate method, ecs. 3.703.304(1).1 and 3.703.304(2).1. */
 export function outletControl(shape, Q, g, { n, L, S, Ke, TW, hc }) {
   const A = fullArea(shape, g), R = fullRadius(shape, g), V = Q / A;
   const H = (1 + Ke + (19.6 * n * n * L) / R ** 1.33) * (V * V) / 19.6;
   const H1 = TW >= g.D ? TW : Math.max(TW, (Math.min(hc, g.D) + g.D) / 2);
   return { He: H1 + H - L * S, H, H1, Vfull: V };
+}
+
+/**
+ * Outlet control headwater from the energy balance along the barrel with its water-surface profile
+ * (FHWA HDS-5, 2012, §3.2 "outlet control": HW = energy at the inlet inside the barrel + entrance
+ * loss, the barrel losses being friction over the actual profile; the "backwater calculation" that
+ * MC-V3 3.703.304(2) asks for below He = 0,75·D). The profile starts at the outlet with the
+ * tailwater if it is above the crown (pressure head TW), else with max(TW, hc) — HDS-5 outlet
+ * depth — and is marched upstream (direct step on the subcritical branch). Where the specific
+ * energy falls below critical (steep barrel, S2) the section is critical: the inlet then sees
+ * critical depth and HW = Ec + Ke·Vc²/2g, the same convention as HEC-RAS and HY-8.
+ */
+export function outletProfile(shape, Q, g, { n, L, S, Ke, TW, hc }) {
+  const D = g.D, Af = fullArea(shape, g), Rf = fullRadius(shape, g), Vf = Q / Af;
+  const hv = (A) => (Q / A) ** 2 / (2 * G);
+  const Ec = hc >= D ? D + hv(Af) : hc + hv(section(shape, hc, g).A);
+  const Efull = D + hv(Af);
+  const sf = (st) => st.full ? (n * Vf) ** 2 / Rf ** (4 / 3) : (() => { const s = section(shape, st.y, g); return (n * Q / s.A) ** 2 / (s.A / s.P) ** (4 / 3); })();
+  // state from the specific energy above the local invert
+  const state = (Es) => {
+    if (Es >= Efull) return { full: true, y: D, A: Af, Es };
+    if (hc >= D || Es <= Ec) return hc >= D ? { full: true, y: D, A: Af, Es: Efull } : { critical: true, y: hc, A: section(shape, hc, g).A, Es: Ec };
+    let lo = hc, hi = D * 0.99999;
+    for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (m + hv(section(shape, m, g).A) < Es) lo = m; else hi = m; }
+    const y = (lo + hi) / 2;
+    return { y, A: section(shape, y, g).A, Es };
+  };
+  let st;
+  if (TW >= D) st = { full: true, y: D, A: Af, Es: TW + hv(Af) };
+  else { const y0 = Math.min(Math.max(TW, hc), D); st = y0 >= D ? state(Efull) : state(y0 + hv(section(shape, y0, g).A)); }
+  const yOut = st.y;
+  const N = 400, dx = L / N;
+  let H = st.Es, fullLength = 0, critical = !!st.critical; // H: energy above the outlet invert
+  for (let i = 1; i <= N; i++) {
+    const z = S * dx * i, s0 = sf(st);
+    let up = state(H + s0 * dx - z);
+    up = state(H + 0.5 * (s0 + sf(up)) * dx - z);
+    H = up.Es + z;
+    if (up.full) fullLength += dx;
+    critical = !!up.critical;
+    st = up;
+  }
+  const He = st.Es + Ke * hv(st.A);
+  return { He, yIn: st.y, yOut, fullLength, criticalInlet: critical, inletFull: !!st.full };
 }
 
 /**
@@ -74,18 +128,32 @@ export function culvertFlow(c, Q) {
   const hc = criticalDepth(c.shape, Qb, g);
   const hn = normalDepth(c.shape, Qb, g, c.n, c.S);
   const ic = inletControl(c.code, Qb, g, c.S);
-  const oc = outletControl(c.shape, Qb, g, { n: c.n, L: c.L, S: c.S, Ke: c.Ke, TW, hc });
-  const control = ic.He >= oc.He ? "inlet" : "outlet";
-  const He = Math.max(ic.He, oc.He);
+  const opt = { n: c.n, L: c.L, S: c.S, Ke: c.Ke, TW, hc };
+  const oc = outletControl(c.shape, Qb, g, opt);
+  // outlet control: the MC approximate method when the barrel is full at the outlet (it is then the
+  // exact energy balance); partly full, the profile in the barrel, or the approximate method if it
+  // is larger and inside its range (He ≥ 0,75·D, 3.703.304(2)) — never below what the MC accepts
+  const partly = TW < g.D && hc < g.D;
+  const pr = partly ? outletProfile(c.shape, Qb, g, opt) : null;
+  let HeOutlet = oc.He, outletMethod = "full";
+  if (partly) {
+    const approxValid = oc.He >= 0.75 * g.D;
+    if (approxValid && oc.He >= pr.He) outletMethod = "approx";
+    else { HeOutlet = pr.He; outletMethod = pr.criticalInlet ? "profile_critical_inlet" : "profile"; }
+  }
+  const control = ic.He >= HeOutlet ? "inlet" : "outlet";
+  const He = Math.max(ic.He, HeOutlet);
+  const steep = hn != null && hn < hc;
   // 3.703.301(4): inlet control → normal depth; outlet control → critical depth, tailwater below
-  // the crown, or the full section
+  // the crown, or the full section. A steep barrel with the outlet free runs supercritical to the
+  // outlet whatever control sets the headwater: normal depth (ec. 3.703.301(4).1, HDS-5 §3.3)
   let yOut;
-  if (control === "inlet") yOut = hn ?? hc;
+  if (control === "inlet" || (steep && TW < g.D)) yOut = hn ?? hc;
   else yOut = TW >= g.D ? g.D : Math.max(hc, TW);
   const Aout = yOut >= g.D ? fullArea(c.shape, g) : section(c.shape, yOut, g).A;
   return {
-    Q, Qbarrel: Qb, barrels: N, He, control, HeInlet: ic.He, HeOutlet: oc.He, HeD: He / g.D,
-    inletInRange: ic.inRange, outletApprox: control === "outlet" && He < 0.75 * g.D,
+    Q, Qbarrel: Qb, barrels: N, He, control, HeInlet: ic.He, HeOutlet, HeOutletApprox: oc.He, HeOutletProfile: pr?.He ?? null,
+    outletMethod, HeD: He / g.D, inletInRange: ic.inRange, steep,
     hc, hn, TW, yOut, Vout: Qb / Aout, Vfull: oc.Vfull, H: oc.H, H1: oc.H1,
   };
 }

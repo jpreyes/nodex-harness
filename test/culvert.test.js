@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { run } from "../engine/src/index.js";
 import { writeRun } from "../engine/src/run-store.js";
-import { inletControl, outletControl, criticalDepth, section, culvertFlow, heMax } from "../engine/src/hydraulics/culvert.js";
+import { inletControl, outletControl, outletProfile, criticalDepth, normalDepth, section, culvertFlow, heMax } from "../engine/src/hydraulics/culvert.js";
 import { importKoi } from "../engine/src/koi.js";
 import { tmp, writeCase } from "./helpers.js";
 
@@ -44,6 +44,66 @@ test("outlet control and critical depth in closed form", () => {
   assert.ok(near(s.A ** 3 / s.T, 4 / 9.81, 1e-6), "A³/T = Q²/g");
 });
 
+test("inlet control: the mitered inlet (code 5) takes the HDS-5 slope term +0,7·i, the others −0,5·i", () => {
+  // HDS-5 (2012) Appendix A, Ks: −0,5 for all inlets except mitered, +0,7
+  const g = { D: 1.2, B: 1.2 };
+  const at = (code, S) => inletControl(code, 1, g, S).HeD;
+  assert.ok(near(at(5, 0.05) - at(5, 0), 0.7 * 0.05, 1e-9));
+  assert.ok(near(at(4, 0.05) - at(4, 0), -0.5 * 0.05, 1e-9));
+  // HEC-RAS 6.6, chart 2 scale 2 (CMP mitered to slope), D = 1,2 m, i = 0,05, Q = 0,946 m³/s:
+  // E.G. IC 0,8074 m over the inlet invert; with −0,5·i the polynomial gave 0,739 m (−8,5 %)
+  assert.ok(near(inletControl(5, 0.946, g, 0.05).He, 0.8074, 0.01));
+});
+
+test("outlet control over the barrel profile: closed forms", () => {
+  const box = { D: 1.5, B: 2 }, Q = 3, Vh = (y) => (Q / (2 * y)) ** 2 / 19.62;
+  // frictionless, level barrel: the specific energy keeps its outlet value
+  const hc = criticalDepth("box", Q, box);
+  const flat = outletProfile("box", Q, box, { n: 1e-9, L: 20, S: 0, Ke: 0.5, TW: 0.9, hc });
+  assert.ok(near(flat.He, 0.9 + 1.5 * Vh(0.9), 1e-4), "He = TW + (1 + Ke)·V²/2g");
+  // tailwater at normal depth on a mild barrel: uniform flow, friction = fall
+  const n = 0.015, S = 0.001, yn = normalDepth("box", Q, box, n, S);
+  assert.ok(yn > hc && yn < 1.5);
+  const uni = outletProfile("box", Q, box, { n, L: 40, S, Ke: 0.4, TW: yn, hc });
+  assert.ok(near(uni.He, yn + 1.4 * Vh(yn), 2e-3), `uniform flow: ${uni.He} vs ${yn + 1.4 * Vh(yn)}`);
+  // steep barrel, free outlet: critical depth at the inlet, He = 1,5·hc + Ke·hc/2 in a box
+  const st = outletProfile("box", Q, box, { n: 0.012, L: 20, S: 0.03, Ke: 0.4, TW: 0, hc });
+  assert.ok(st.criticalInlet);
+  assert.ok(near(st.He, 1.5 * hc + 0.4 * hc / 2, 1e-3), "hc of ec. 3.703.304(2).2 is (q²/g)^(1/3) to 0,1 %");
+  // tailwater above the crown: the profile is the full-flow formula of ec. 3.703.304(2).1
+  const full = outletProfile("box", Q, box, { n: 0.012, L: 20, S: 0.01, Ke: 0.5, TW: 1.8, hc });
+  assert.ok(near(full.He, outletControl("box", Q, box, { n: 0.012, L: 20, S: 0.01, Ke: 0.5, TW: 1.8, hc }).He, 2e-3));
+});
+
+test("culvert flow against HEC-RAS 6.6 (E.G. IC / E.G. OC over the inlet invert, Culv Vel DS)", () => {
+  // independent implementation: HEC-RAS 6.6 culvert routine, FHWA chart/scale of our code, its
+  // backwater in the barrel; scripts/hecras-culvert-compare.mjs. Tailwater = HEC-RAS W.S. at the outlet.
+  const rows = [
+    // CMP headwall, mild partly full barrel: the MC approximate method gave 0,959 m (−12 %)
+    { c: { shape: "circular", code: 4, D: 1.2, L: 30, S: 0.01, n: 0.024, Ke: 0.5, TW: 0.5001 }, Q: 1.577, ic: 1.0136, oc: 1.0936, v: 2.353, control: "outlet" },
+    // box 30–75° wings, steep barrel: critical depth at the inlet + Ke·V²/2g
+    { c: { shape: "box", code: 7, D: 1.5, B: 2, L: 18, S: 0.02, n: 0.012, Ke: 0.4, TW: 0.8926 }, Q: 3.674, ic: 1.1067, oc: 1.1912, control: "outlet" },
+    // long flat box, low flow (He < 0,75·D): approximate method +26 %
+    { c: { shape: "box", code: 7, D: 1.5, B: 2, L: 60, S: 0.002, n: 0.012, Ke: 0.4, TW: 0.6762 }, Q: 1.102, ic: 0.4908, oc: 0.6342, v: 0.815, control: "outlet" },
+    // long flat concrete pipe, free outfall
+    { c: { shape: "circular", code: 1, D: 1.2, L: 60, S: 0.002, n: 0.012, Ke: 0.5, TW: 0 }, Q: 1.577, ic: 1.0313, oc: 1.0973, v: 2.353, control: "outlet" },
+  ];
+  for (const r of rows) {
+    const o = culvertFlow(r.c, r.Q);
+    assert.ok(near(o.HeInlet, r.ic, 0.04), `inlet ${o.HeInlet} vs ${r.ic}`);
+    assert.ok(near(o.HeOutlet, r.oc, 0.01), `outlet ${o.HeOutlet} vs ${r.oc}`);
+    assert.equal(o.control, r.control);
+    if (r.v) assert.ok(near(o.Vout, r.v, 0.01), `V ${o.Vout} vs ${r.v}`);
+  }
+});
+
+test("outlet velocity: a steep barrel with a free outlet runs at normal depth even in outlet control", () => {
+  const c = { shape: "box", code: 7, D: 1.5, B: 2, L: 18, S: 0.02, n: 0.012, Ke: 0.4, TW: 0.39 };
+  const o = culvertFlow(c, 1.1);
+  assert.equal(o.control, "outlet");
+  assert.ok(o.steep && near(o.yOut, o.hn, 1e-12), "ec. 3.703.301(4).1");
+});
+
 test("He limits of Tabla 3.703.301.A, capped at the SAP edge − 0,30 m", () => {
   assert.equal(heMax({ shape: "circular", D: 1, stream: "natural", check: "design" }).value, 1.3);
   assert.equal(heMax({ shape: "circular", D: 1, stream: "natural", check: "verification" }).value, 1.6);
@@ -70,7 +130,11 @@ test("culvert op: flows read from an adopted design_flow run (T of Tabla 3.702.2
   assert.equal(out.ok, true, JSON.stringify(out.error));
   const c = out.result.cases;
   assert.deepEqual(c.map((x) => [x.kind, x.T, x.Q]), [["design", 50, 6], ["verification", 100, 8.5]], "collector, large culvert: 50 / 100 years");
-  assert.equal(c[0].control, "inlet");
+  // steep barrel (i = 0,02) with the outlet free: critical depth at the inlet + Ke·V²/2g exceeds the
+  // inlet polynomial (HY-8/HEC-RAS convention); flagged, since HDS-5 calls it inlet control
+  assert.equal(c[0].control, "outlet");
+  assert.equal(c[0].outletMethod, "profile_critical_inlet");
+  assert.ok(out.result.flags.some((f) => f.code === "outlet_critical_inlet"));
   const byId = Object.fromEntries(out.result.checks.map((x) => [x.id, x]));
   assert.equal(byId.he_design.ok, true);
   assert.equal(byId.he_verification.ok, true);
