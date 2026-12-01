@@ -1,4 +1,4 @@
-// Python workers (HIDRO-CONTRACT §7). Only the watershed op uses one: pysheds and
+// Python workers (HIDRO-CONTRACT §7). The watershed op and the DEM profiles use them: pysheds and
 // rasterio have no Node equivalent. Protocol: one JSON request on stdin, one JSON
 // response on stdout. The interpreter is NXH_PYTHON, else the repo's .venv, else
 // `python` on PATH.
