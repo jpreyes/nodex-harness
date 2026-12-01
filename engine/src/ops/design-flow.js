@@ -4,6 +4,9 @@
 //   25 ≤ A ≤ 4.500 km²    Hidrograma unitario sintético tipo Linsley (3.702.7; DGA 1995 §3.2)
 //   A > 4.500 km²         subdividir: no method governs
 //   Verni-King and DGA-AC (3.702.6) only as preliminary estimate / contrast, never governing.
+//   With a stream gauge (inputs.design_flow.gauge), the frequency analysis of its record (3.702.3),
+//   converted to instantaneous peak and transposed by area to the site, governs: a record at
+//   the point of interest is the direct method the MC calls essential for important works.
 // The basin comes from a recorded watershed run adopted in the case (adopted.watershed.runId), or
 // from inputs.design_flow.basin. The rainfall is the case's (inputs.rainfall, same as op rainfall).
 
@@ -51,6 +54,82 @@ function basinOf(caseData, casePath, w) {
   const miss = need.filter((k) => !(Number.isFinite(b[k]) && b[k] > 0));
   if (miss.length) reject(miss.map((k) => `basin.${k}: required, > 0`));
   return { source: { manual: true }, A: b.A_km2, L: b.L_km, Lg: b.Lg_km, S: b.S, H: b.H_m, Hm: b.Hm_m, lat: b.lat };
+}
+
+// Exponents of the Verni-King formula Q ∝ P24^1,24 · A^0,88 (DGA 1995 §3.1), used to transpose
+// a gauged flow by area (and optionally by daily rainfall) to an ungauged site.
+const VK_EXP = { area: 0.88, rain: 1.24 };
+
+/**
+ * Stream-gauge method (MC-V3 3.702.3): quantiles of the gauge (an adopted streamflow run of mean
+ * daily maxima, or published instantaneous quantiles), × instantaneous factor, × (A/Ac)^0,88.
+ * Returns the method, or null when it cannot be computed (flagged).
+ */
+function gaugeMethod({ caseData, casePath, g, Ts, A, flag, dgaAlpha }) {
+  const errs = [];
+  if (g.instantaneousFactor != null && g.instantaneousFactor !== "dga_ac" && !(Number.isFinite(g.instantaneousFactor) && g.instantaneousFactor >= 1 && g.instantaneousFactor <= 5))
+    errs.push('gauge.instantaneousFactor: Q instantáneo / Q medio diario (1–5), o "dga_ac" para el α de la zona DGA-AC');
+  if (!g.atSite && !(Number.isFinite(g.area_km2) && g.area_km2 > 0)) errs.push("gauge.area_km2: basin area at the gauge, km² (or atSite: true when the gauge is at the site)");
+  if (g.P24ratio != null && !(Number.isFinite(g.P24ratio) && g.P24ratio > 0)) errs.push("gauge.P24ratio: P24 of the site / P24 of the gauge basin");
+  if (g.role != null && !["governs", "contrast"].includes(g.role)) errs.push('gauge.role: "governs" (default) or "contrast"');
+  const Qc = {};
+  let daily, n = null, station, src;
+  const ad = caseData.adopted?.streamflow;
+  if (ad?.runId) {
+    let run;
+    try { run = readRun(defaultStore(casePath), ad.runId); } catch (e) { reject([`adopted.streamflow.runId: ${e.message}`]); }
+    if (run.manifest.op !== "streamflow" || run.manifest.status !== "ok") reject([`adopted.streamflow.runId ${ad.runId} is not a successful streamflow run`]);
+    if (!run.intact) reject([`run ${ad.runId}: its files no longer match the hashes of its manifest`]);
+    for (const T of Ts) {
+      const q = run.result.values.find((v) => v.id === `qmd_T${T}`)?.value;
+      if (q == null) errs.push(`run ${ad.runId} has no qmd_T${T}: re-run streamflow with the T of the case`);
+      Qc[T] = q;
+    }
+    daily = true;
+    n = run.result.values.find((v) => v.id === "n_years")?.value ?? null;
+    station = run.result.station;
+    src = { runId: ad.runId, justification: ad.justification, distribution: run.result.frequency?.distribution };
+    for (const f of run.result.flags ?? []) flag(`gauge_${f.code}`, `estación ${station?.code ?? ""}: ${f.message}`);
+  } else if (isObj(g.quantiles)) {
+    for (const T of Ts) {
+      const q = g.quantiles[T];
+      if (!(Number.isFinite(q) && q > 0)) errs.push(`gauge.quantiles["${T}"]: quantile of the gauge for T = ${T}, m³/s`);
+      Qc[T] = q;
+    }
+    if (!g.source) errs.push("gauge.source: where the quantiles come from (study, table, station series)");
+    daily = g.daily === true;
+    n = Number.isFinite(g.years) ? g.years : null;
+    station = { name: g.name ?? "estación de control" };
+    src = { manual: true, reference: g.source };
+    flag("gauge_quantiles_given", `cuantiles de la estación ${station.name} dados en el caso (${g.source}), sin corrida streamflow que los respalde`);
+  } else errs.push("gauge: adopt a streamflow run in adopted.streamflow { runId, justification } or give gauge.quantiles { T: m³/s } with gauge.source");
+  if (errs.length) reject(errs);
+
+  let fi = 1, fiNote = "cuantiles de crecidas instantáneas";
+  if (daily) {
+    if (g.instantaneousFactor === "dga_ac") {
+      if (dgaAlpha == null) { flag("gauge_no_factor", "la estación da caudales medios diarios y falta el factor a instantáneo: dga.zone no está para tomar el α de la DGA"); return null; }
+      fi = dgaAlpha.alfa; fiNote = `α de la zona homogénea ${dgaAlpha.zona} (DGA 1995, Tabla 3.24)`;
+    } else if (Number.isFinite(g.instantaneousFactor)) { fi = g.instantaneousFactor; fiNote = "factor dado en el caso"; }
+    else { flag("gauge_no_factor", 'la estación da caudales medios diarios: dé gauge.instantaneousFactor (Q instantáneo / Q medio diario) o "dga_ac" para el α de la zona DGA-AC; no se calcula el método con estación'); return null; }
+  }
+  const Ac = g.atSite ? A : g.area_km2;
+  const ratio = A / Ac;
+  const exp = g.exponent ?? VK_EXP.area;
+  const fA = g.atSite ? 1 : ratio ** exp;
+  const fP = g.P24ratio != null ? g.P24ratio ** VK_EXP.rain : 1;
+  if (n != null && n < 20) flag("gauge_short_record", `la estación tiene ${n} años válidos: el MC (3.702.3) pide un mínimo deseable de 20`);
+  if (!g.atSite && (ratio < 0.5 || ratio > 2)) flag("gauge_area_ratio", `la cuenca del sitio es ${ratio.toFixed(2)} veces la de la estación: transponer fuera de 0,5–2 veces el área es poco confiable`);
+  if (g.atSite && Number.isFinite(g.area_km2) && Math.abs(g.area_km2 / A - 1) > 0.15) flag("gauge_area_mismatch", `atSite, pero el área de la estación (${g.area_km2} km²) difiere más de 15 % de la cuenca (${A.toFixed(1)} km²)`);
+  const values = Object.fromEntries(Ts.map((T) => [T, { Q_gauge: Qc[T], f_inst: fi, f_area: fA, ...(fP !== 1 ? { f_rain: fP } : {}), Q: Qc[T] * fi * fA * fP }]));
+  const label = station?.name ?? station?.code ?? "";
+  return {
+    id: "gauge", name: g.atSite ? `Análisis de frecuencia en la estación ${label}`.trim() : `Transposición desde la estación ${label}`.trim(),
+    source: `${MC_EDITION}, 3.702.3 (análisis de frecuencia de la serie anual)${g.atSite ? "" : `; transposición por área (A/Ac)^${exp}${fP !== 1 ? ` y lluvia (P/Pc)^${VK_EXP.rain}` : ""}, exponentes de la fórmula de Verni-King (DGA 1995 §3.1)`}`,
+    range: "con registro fluviométrico", role: g.role ?? "governs",
+    station: { ...station, area_km2: Ac, atSite: !!g.atSite, years: n, daily, factorNote: fiNote, ...src },
+    values,
+  };
 }
 
 export default {
@@ -143,9 +222,10 @@ export default {
           range: "25–4.500 km² (MC); 10–4.500 km² (DGA)", role: A >= 25 ? "governs" : "contrast", values: vals });
       }
     }
-    if (A > 4500) flag("basin_too_large", "cuenca mayor que 4.500 km²: el MC (3.702.7) pide subdividirla; ningún método gobierna");
+    if (A > 4500 && !w.gauge) flag("basin_too_large", "cuenca mayor que 4.500 km²: el MC (3.702.7) pide subdividirla; ningún método gobierna");
 
     // --- DGA preliminary methods (3.702.6): contrast only
+    let dgaAlpha = null;
     if (isObj(w.dga) && (w.dga.region || w.dga.zone)) {
       const coef = JSON.parse(readFileSync(join(koiDir(), "data", "coef_hidro.json"), "utf8"));
       const Q = await importKoi("js/koi/hidro/caudales.js");
@@ -162,9 +242,20 @@ export default {
       if (w.dga.zone) {
         const ac = Q.dgaAC({ A, pp24: daily, zona: w.dga.zone }, coef, Ts);
         if (!ac.sinZona) {
+          dgaAlpha = { zona: ac.zona, alfa: ac.alfa };
           methods.push({ id: "dga_ac", name: "DGA-AC", zone: ac.zona, source: src, range: ac.rango, role: "contrast", applies: ac.aplica, values: Object.fromEntries(Ts.map((T) => [T, { Q: ac.valores[T].Q, Q10_md: ac.Q10, alfa: ac.alfa }])) });
           if (ac.extrapolado) flag("dga_ac_extrapolated", "la curva de frecuencia regional DGA-AC llega a 100 años: se extrapola");
         } else flag("dga_zone_unknown", `dga.zone "${w.dga.zone}" no existe — use una de: ${ac.zonas.join(", ")}`);
+      }
+    }
+
+    // --- stream gauge (3.702.3): governs unless the engineer sets it as contrast
+    if (w.gauge != null) {
+      if (!isObj(w.gauge)) reject(["gauge: { atSite | area_km2, instantaneousFactor?, quantiles?, source? }"]);
+      const gm = gaugeMethod({ caseData, casePath, g: w.gauge, Ts, A, flag, dgaAlpha });
+      if (gm) {
+        if (gm.role === "governs") for (const m of methods) m.role = "contrast";
+        methods.push(gm);
       }
     }
 
@@ -176,7 +267,10 @@ export default {
     if (CN != null) qv.push(val("CN", "Curva número", CN, "-", cnMethod, "DGA (1995) §3.2.3", ["condición de humedad implícita en la relación regional de la DGA"]));
     const gov = methods.find((m) => m.role === "governs");
     for (const m of methods) {
-      for (const T of Ts) qv.push(val(`q_${m.id}_T${T}`, `Caudal ${m.name}, T = ${T} años`, m.values[T].Q, "m3/s", m.role === "governs" ? "método que gobierna según el área" : "contraste", m.source));
+      const gaugeNotes = (T) => [m.station.daily ? `máximo medio diario × ${m.values[T].f_inst.toFixed(2)} (${m.station.factorNote})` : "cuantiles de crecidas instantáneas",
+        ...(m.station.atSite ? [] : [`transposición por área: factor ${m.values[T].f_area.toFixed(3)}`]), "serie sin corrección por regulación ni extracciones"];
+      for (const T of Ts) qv.push(val(`q_${m.id}_T${T}`, `Caudal ${m.name}, T = ${T} años`, m.values[T].Q, "m3/s",
+        m.role === "governs" ? (m.id === "gauge" ? "método que gobierna: registro fluviométrico" : "método que gobierna según el área") : "contraste", m.source, m.id === "gauge" ? gaugeNotes(T) : base()));
     }
     if (gov) for (const T of Ts) qv.push(val(`q_design_T${T}`, `Caudal de diseño, T = ${T} años`, gov.values[T].Q, "m3/s", `${gov.name} (gobierna: ${gov.range})`, gov.source));
     else flag("no_governing_method", "ningún método gobierna para esta cuenca: no hay caudal de diseño");
@@ -187,7 +281,7 @@ export default {
       flags,
       values: qv,
       warnings: [...flags.map((f) => f.message), "el caudal adoptado lo decide el ingeniero en adopted.design_flow, con justificación"],
-      governs: gov ? { method: gov.id, name: gov.name, reason: `área ${A.toFixed(2)} km² en el rango ${gov.range}` } : null,
+      governs: gov ? { method: gov.id, name: gov.name, reason: gov.id === "gauge" ? "hay registro fluviométrico: el análisis de frecuencia en el punto de interés es el método directo (3.702.3)" : `área ${A.toFixed(2)} km² en el rango ${gov.range}` } : null,
       basin: { ...basin, CN, zone },
       tc: { adopted: tc, method: tcMethod, formulas: all, note: TC_FORMULAS.scs.expr },
       methods,

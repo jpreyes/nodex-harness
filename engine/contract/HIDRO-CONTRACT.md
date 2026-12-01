@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.8.1** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.9.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.8.1",
+  "contractVersion": "0.9.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -90,7 +90,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `rainfall` | 0.3.0 | Ver §4.3 | Lluvia de diseño y curva IDF para los T de la obra: P24, P de 1 h y la tabla de intensidades de 5 min a 24 h |
 | `stations` | 0.4.0 | Ver §4.4 | Estaciones pluviométricas y fluviométricas DGA más cercanas al sitio, con distancia, período y años de registro |
 | `streamflow` | 0.4.0 | Ver §4.5 | Caudales máximos medios diarios de una estación fluviométrica DGA: serie por año hidrológico y análisis de frecuencia |
-| `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), con Tc por las cuatro fórmulas y los métodos DGA como contraste |
+| `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), o el registro de una estación fluviométrica cuando la hay, con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 | `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
 | `bridge` | 0.7.0 | Ver §4.8 | Puente: eje hidráulico 1D con presión y vertedero, revancha de diseño y verificación, y socavación general, en pilas y en estribos con el mismo T |
 | `report` | 0.8.0 | Ver §4.9 | Memoria hidráulica DOCX: transcribe las corridas adoptadas sin recalcular, con método, fuente, insumos, supuestos y `runId` de cada valor |
@@ -231,12 +231,17 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
   - A < 25 km²: **Racional** (3.702.5), Q = C(T)·i(Tc, T)·A/3,6. `C10` de las Tablas 3.702.503.A/B lo da el ingeniero; C se amplifica por 1,1 / 1,2 / 1,25 para T = 25 / 50 / 100 (interpolado en ln T; fuera de 10–100 años queda `C_outside_table`).
   - 25 ≤ A ≤ 4.500 km²: **hidrograma unitario sintético tipo Linsley** (3.702.7; DGA 1995 §3.2.1, ecs. 3.6–3.14 por zona, Tabla 3.43). Procedimiento de los ejemplos de la DGA (§3.2.5): tormenta de intensidad constante y duración Tc, P(Tc, T) de la IDF, lluvia efectiva por curva número (ecs. 3.25–3.26), N = Tc/tu bloques (tu = tp/5,5), corrección de tp si tR sale de tu ± 10 %, hidrograma corregido a volumen unitario y superposición de los N hidrogramas.
   - A > 4.500 km²: subdividir; ningún método gobierna (`basin_too_large`).
+- **Estación fluviométrica** (`gauge`, 3.702.3): si se da, **gobierna** (el análisis de frecuencia en el punto de interés es el método directo) y los demás pasan a contraste, salvo `gauge.role: "contrast"`.
+  - Cuantiles de la estación: de una corrida `streamflow` adoptada en `adopted.streamflow` (máximos medios diarios), o `gauge.quantiles { T: m³/s }` con `gauge.source` (p. ej. cuantiles publicados de crecidas instantáneas; `gauge.daily: true` si son medios diarios).
+  - Caudal medio diario → instantáneo: `gauge.instantaneousFactor` (Q instantáneo / Q medio diario) o `"dga_ac"`, el α de la zona homogénea de `dga.zone` (DGA 1995, Tabla 3.24). Sin factor no se calcula (`gauge_no_factor`).
+  - Transposición: `gauge.atSite: true` si la estación está en el sitio; si no, `gauge.area_km2` y Q = Qc·(A/Ac)^0,88, exponente de la fórmula de Verni-King (DGA 1995 §3.1), con `gauge.P24ratio` opcional (×(P/Pc)^1,24).
+  - `result.methods[gauge].values[T]`: `Q_gauge`, `f_inst`, `f_area`, `f_rain`, `Q`; `station` trae la estación, su área, años, el factor y la corrida.
 - **Contraste** (3.702.6, nunca gobiernan): Verni-King modificada (`dga.region`) y DGA-AC (`dga.zone`), con los coeficientes de la DGA (1995) que trae koi-flow. Usan lluvia diaria: CF(T)·P10D, o P24/1,1 si la IDF es pluviográfica (`daily_from_p24`).
 - **Valores:** `tc_<fórmula>` y `tc` (min), `CN`, `q_<método>_T<T>` para cada método calculado y `q_design_T<T>` (el que gobierna). `result.methods` lleva, por método, su rol (`governs` o `contrast`), rango, fuente y los valores intermedios por T (P(Tc), Pe, tp, tB, qp, N, C, i). `result.governs` dice qué método gobierna y por qué.
-- **Alertas:** `tc_suggested`, `zone_from_latitude` (zona del hidrograma por la latitud, límites aproximados), `basin_manual`, `basin_unconfirmed`, `cn_unavailable`, `C_outside_table`, `hu_small_basin` (bajo 80 km², fuera del rango de ajuste del hidrograma sintético), `storm_shorter_than_tu`, `outside_method_region`, `basin_too_large`, `dga_ac_extrapolated`, `daily_from_p24`, `no_governing_method`, y las de la lluvia.
+- **Alertas:** `tc_suggested`, `zone_from_latitude` (zona del hidrograma por la latitud, límites aproximados), `basin_manual`, `basin_unconfirmed`, `cn_unavailable`, `C_outside_table`, `hu_small_basin` (bajo 80 km², fuera del rango de ajuste del hidrograma sintético), `storm_shorter_than_tu`, `outside_method_region`, `basin_too_large`, `dga_ac_extrapolated`, `daily_from_p24`, `no_governing_method`, `gauge_quantiles_given`, `gauge_no_factor`, `gauge_short_record` (menos de 20 años, 3.702.3), `gauge_area_ratio` (A/Ac fuera de 0,5–2), `gauge_area_mismatch`, las de la corrida `streamflow` con prefijo `gauge_`, y las de la lluvia.
 - **El caudal de diseño lo adopta el ingeniero** en `adopted.design_flow`, con justificación. El resultado de esta op es la propuesta normada y sus contrastes.
 
-**Validación:** el hidrograma sintético reproduce los ejemplos de la DGA (1995): Pocuro en el Sifón −2 % y Chillán en Esperanza +4 % en el caudal peak, con CN y Pe exactos. También reproduce los parámetros del informe S17 (tp, tB y qp con diferencias bajo 1 %). Verni-King y DGA-AC dan el Q10 de Manflas en Vertedero de la Tabla 3.32 (2,2 m³/s).
+**Validación:** la transposición de los cuantiles publicados de Río Camarones en Conanoxa (2.009 km², Log-Normal) a la cuenca del Sector 17 (951,3 km²) reproduce el caso dorado S17 de koi-flow en todos los T (2 a 200 años, error bajo 0,1 %; T = 100: 98,36 m³/s). El hidrograma sintético reproduce los ejemplos de la DGA (1995): Pocuro en el Sifón −2 % y Chillán en Esperanza +4 % en el caudal peak, con CN y Pe exactos. También reproduce los parámetros del informe S17 (tp, tB y qp con diferencias bajo 1 %). Verni-King y DGA-AC dan el Q10 de Manflas en Vertedero de la Tabla 3.32 (2,2 m³/s).
 
 ### 4.7 `culvert`
 
@@ -334,12 +339,12 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 "inputs": { "report": { "project": "…", "client": "…", "author": "…", "reviewer": "…", "date": "…" } }
 ```
 
-- **No recalcula.** Lee las corridas adoptadas en `adopted.watershed`, `adopted.design_flow` y `adopted.culvert` o `adopted.bridge` (la obra también se adopta, con justificación). Cada una debe existir, ser de su op, haber terminado bien y estar íntegra (se recalculan sus hashes); si no, la op falla.
-- **Cadena:** el caudal debe venir de la cuenca adoptada (`result.basin.source.runId`) y la obra del caudal adoptado (`result.<obra>.flows.runId`). Además, los insumos de cada etapa en el caso deben ser los mismos que guardó su corrida. Si algo no calza, la memoria sale como **BORRADOR** (en la portada y en el encabezado de cada página) con la lista de lo que falla: `chain_mismatch`, `chain_incomplete`, `stale_run`.
-- **Capítulos:** solo los que tienen corrida adoptada. Antecedentes (objeto, normativa, T y caudales, corridas con su justificación) · Cuenca (delimitación, mapa, morfometría) · Hidrología (método que gobierna, Tc por fórmula, cálculo por T, caudales por método) · Alcantarilla (geometría, He por control, curva He(Q)) o Puente (geometría, secciones, eje y revancha, reparto por subsección, socavación general, en pilas y en estribos) · Verificaciones normativas · Supuestos y alertas. Anexo A: todos los valores con método y fuente. Anexo B: insumos de cada corrida (copia del caso guardada con ella). Anexo C: integridad (runId, contrato, commit de koi-flow, SHA-256).
+- **No recalcula.** Lee las corridas adoptadas en `adopted.watershed`, `adopted.streamflow`, `adopted.design_flow` y `adopted.culvert` o `adopted.bridge` (la obra también se adopta, con justificación). Cada una debe existir, ser de su op, haber terminado bien y estar íntegra (se recalculan sus hashes); si no, la op falla.
+- **Cadena:** el caudal debe venir de la cuenca adoptada (`result.basin.source.runId`) y, si gobierna la estación, de la corrida `streamflow` adoptada y la obra del caudal adoptado (`result.<obra>.flows.runId`). Además, los insumos de cada etapa en el caso deben ser los mismos que guardó su corrida. Si algo no calza, la memoria sale como **BORRADOR** (en la portada y en el encabezado de cada página) con la lista de lo que falla: `chain_mismatch`, `chain_incomplete`, `stale_run`.
+- **Capítulos:** solo los que tienen corrida adoptada. Antecedentes (objeto, normativa, T y caudales, corridas con su justificación) · Cuenca (delimitación, mapa, morfometría) · Estación fluviométrica (registro, años válidos, cuantiles medios diarios) · Hidrología (método que gobierna, Tc por fórmula, cálculo por T, caudales por método) · Alcantarilla (geometría, He por control, curva He(Q)) o Puente (geometría, secciones, eje y revancha, reparto por subsección, socavación general, en pilas y en estribos) · Verificaciones normativas · Supuestos y alertas. Anexo A: todos los valores con método y fuente. Anexo B: insumos de cada corrida (copia del caso guardada con ella). Anexo C: integridad (runId, contrato, commit de koi-flow, SHA-256).
 - **Salida:** `memoria.docx` como archivo de la corrida (`result.files`), números con coma decimal. El mapa de la cuenca es un PNG del polígono, el cauce y el exutorio, con barra de escala y norte (la leyenda dice la escala).
 - `result.report`: corridas incluidas, capítulos, si la obra cumple y tamaño del archivo. `quality` es `verify` si es borrador o si alguna corrida lo es.
-- **Alertas:** `chain_mismatch`, `chain_incomplete`, `stale_run`, `basin_manual`, `flows_manual`, `run_contract_version`, `run_koi_commit`.
+- **Alertas:** `chain_mismatch`, `chain_incomplete`, `stale_run`, `streamflow_unused`, `basin_manual`, `flows_manual`, `run_contract_version`, `run_koi_commit`.
 
 ## 5. Respuesta de `run`
 
@@ -388,6 +393,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.9.0** (2026-12-01): `design_flow` con estación fluviométrica (`gauge`, 3.702.3): cuantiles de una corrida `streamflow` adoptada o publicados, factor a instantáneo y transposición por área; gobierna cuando se da. Reproduce el caso dorado S17. `report` agrega el capítulo de la estación y la revisa en la cadena.
 - **0.8.1** (2026-12-01): `watershed` calcula la pendiente de Taylor–Schwarz sin los tramos del cauce a cota constante (antes un embalse aplanado por el DEM la hacía colapsar: Pupío 0,0008 → 0,078 m/m), con `channel_flat_length`, `channel_slope_ts_all` y la alerta `channel_flat_reach`.
 - **0.8.0** (2026-12-01): op `report` (memoria hidráulica DOCX desde las corridas adoptadas, sin recalcular; borrador si la cadena no calza). Nuevas claves de adopción: `adopted.culvert` y `adopted.bridge`.
 - **0.7.1** (2026-12-01): `bridge` acepta n por subsección (`{ left, channel, right }` con `sections[].banks`); koi-flow fijado en `c841438`, que agrega la rugosidad compuesta al remanso.

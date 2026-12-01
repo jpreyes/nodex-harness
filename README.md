@@ -60,6 +60,8 @@ La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30
 
 Los datos de la DGA se descargan solos: `stations` lista las estaciones pluviométricas y fluviométricas cercanas al sitio, `rainfall` acepta el código BNA de una estación pluviométrica (`dgaStation`) y `streamflow` hace el análisis de frecuencia de los caudales máximos de una estación fluviométrica. La historia viene de la compilación CR2 de los registros DGA (hasta marzo de 2020) y la actualización del Explorador Climático CR2; todo queda en `~/.nxh/cache/` con su procedencia en el manifiesto. Los caudales llegan a 2020: los posteriores solo están en el portal de la DGA, que exige reCAPTCHA.
 
+Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flow` la usa y gobierna (3.702.3): toma los cuantiles de la corrida `streamflow` adoptada en `adopted.streamflow` (o cuantiles publicados con su fuente), los pasa a caudal instantáneo con un factor (o el α de la zona DGA-AC) y, si la estación no está en el sitio, los transpone por área con el exponente 0,88 de Verni-King. Así reproduce el caso dorado S17.
+
 - La frontera del motor está en [`engine/contract/HIDRO-CONTRACT.md`](engine/contract/HIDRO-CONTRACT.md): el caso, el manifiesto de corrida y cada op.
 - Cada corrida queda en `<carpeta del caso>/.nxh/runs/<runId>/`, con el caso exacto, el resultado y sus hashes.
 - `nxh query <runId> <valueId>` lee un valor guardado sin volver a correr.
@@ -72,7 +74,7 @@ Los datos de la DGA se descargan solos: `stations` lista las estaciones pluviom�
 
 ## Estado
 
-Harness hidráulico, contrato v0.8.1: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente) y `report` (memoria hidráulica DOCX). Falta contrastar la alcantarilla con HY-8 y el puente con HEC-RAS en casos reales.
+Harness hidráulico, contrato v0.9.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente) y `report` (memoria hidráulica DOCX). Falta contrastar la alcantarilla con HY-8 y el puente con HEC-RAS en casos reales.
 
 ## Licencia
 

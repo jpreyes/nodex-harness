@@ -100,3 +100,58 @@ test("DGA contrast methods reproduce Manflas en Vertedero (DGA 1995, Tabla 3.32)
   assert.ok(near(val(out, "q_verni_king_T10"), 2.2, 0.05), `VK Q10 ${val(out, "q_verni_king_T10")}`);
   for (const id of ["verni_king", "dga_ac"]) assert.equal(out.result.methods.find((m) => m.id === id).role, "contrast");
 });
+
+// ------------------------------------------------------------------ stream gauge (3.702.3)
+
+const S17_QC = { 2: 16.5, 5: 40.0, 10: 63.5, 25: 103.8, 50: 142.7, 100: 189.9, 200: 246.7 }; // Log-Normal, Camarones en Conanoxa
+const S17_GOLDEN = { 2: 8.5464, 5: 20.7184, 10: 32.8905, 25: 53.7644, 50: 73.9130, 100: 98.3608, 200: 127.7810 }; // koi-flow golden_s17
+const s17Case = (gauge) => ({
+  contract: "hidro/0.1", name: "S17 Quebrada Retamilla", structure: { type: "bridge", roadCategory: "primary" },
+  inputs: {
+    rainfall: { idfStation: "Putre", T: [2, 5, 10, 25, 50, 100, 200] },
+    design_flow: { basin: { A_km2: 951.3, L_km: 108.86, Lg_km: 46.38, S: 0.03, H_m: 3207, Hm_m: 1600, lat: -19 }, tc: { method: "california" }, gauge },
+  },
+});
+
+test("gauge: transposition of the S17 control station reproduces the S17 golden (koi-flow) and governs", async () => {
+  const d = tmp();
+  const out = await run("design_flow", writeCase(d, s17Case({ area_km2: 2009, quantiles: S17_QC, name: "Río Camarones en Conanoxa", source: "informe S17, Tabla 3-41 (Log-Normal)" })));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.equal(out.result.governs.method, "gauge");
+  for (const [T, q] of Object.entries(S17_GOLDEN)) {
+    const v = out.result.values.find((x) => x.id === `q_design_T${T}`).value;
+    assert.ok(near(v, q, 1e-3), `T = ${T}: ${v.toFixed(4)} vs golden ${q}`);
+  }
+  assert.ok(out.result.flags.some((f) => f.code === "gauge_area_ratio"), "951/2009 = 0,47: outside 0,5–2");
+  assert.ok(out.result.methods.filter((m) => m.id !== "gauge").every((m) => m.role === "contrast"));
+});
+
+test("gauge: an adopted streamflow run (mean daily) at the site × instantaneous factor; short record flagged", async () => {
+  const d = tmp();
+  const c = s17Case({ atSite: true, instantaneousFactor: 1.6 });
+  const Ts = c.inputs.rainfall.T;
+  const sf = writeRun({
+    store: join(d, ".nxh", "runs"), op: "streamflow", caseInfo: { path: join(d, "c.hidro.json"), bytes: Buffer.from("{}") },
+    result: { op: "streamflow", values: [{ id: "n_years", value: 15 }, ...Ts.map((T) => ({ id: `qmd_T${T}`, value: 10 * Math.log(T) + 5 }))], station: { code: "01502002", name: "Camarones en Conanoxa" }, flags: [] },
+    status: "ok", error: null, startedAt: new Date(), finishedAt: new Date(), externals: {},
+  }).manifest.runId;
+  c.adopted = { streamflow: { runId: sf, justification: "estación en el sitio" } };
+  const out = await run("design_flow", writeCase(d, c));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const q100 = out.result.values.find((x) => x.id === "q_design_T100").value;
+  assert.ok(near(q100, 1.6 * (10 * Math.log(100) + 5), 1e-12));
+  assert.ok(out.result.flags.some((f) => f.code === "gauge_short_record"));
+  assert.equal(out.result.methods.find((m) => m.id === "gauge").station.runId, sf);
+});
+
+test("gauge: mean daily flows without an instantaneous factor are not used (flagged); bad gauge inputs are errors", async () => {
+  const d = tmp();
+  const a = await run("design_flow", writeCase(d, s17Case({ atSite: true, quantiles: S17_QC, daily: true, source: "serie" })));
+  assert.equal(a.ok, true, JSON.stringify(a.error));
+  assert.ok(a.result.flags.some((f) => f.code === "gauge_no_factor"));
+  assert.ok(!a.result.methods.some((m) => m.id === "gauge"));
+  const b = await run("design_flow", writeCase(d, s17Case({ quantiles: { 100: 10 } }), "b.hidro.json"));
+  assert.equal(b.ok, false);
+  assert.match(JSON.stringify(b.error), /gauge\.area_km2/);
+  assert.match(JSON.stringify(b.error), /gauge\.source/);
+});

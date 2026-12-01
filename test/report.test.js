@@ -157,3 +157,19 @@ test("es-CL numbers, ZIP writer and basin map PNG", () => {
   assert.ok(m.extent_km[0] > 9 && m.extent_km[0] < 10, "0,1° of longitude at 32° S ≈ 9,4 km");
   assert.equal(basinMap({ features: [] }), null);
 });
+
+test("report: the design flow built on another gauge run than the adopted streamflow is a broken chain", async () => {
+  const d = tmp();
+  const c = { contract: "hidro/0.1", name: "Con estación", structure: { type: "bridge", roadCategory: "collector" }, inputs: { streamflow: { station: "04810001" } } };
+  const sfA = fakeRun(d, "streamflow", { quality: "ok", values: [{ id: "n_years", label: "Años", value: 25, unit: "años" }], station: { code: "04810001", name: "El Romero" } }, c);
+  const sfB = fakeRun(d, "streamflow", { quality: "ok", values: [{ id: "n_years", label: "Años", value: 25, unit: "años" }], station: { code: "04810001", name: "El Romero" } }, c);
+  const df = fakeRun(d, "design_flow", { quality: "ok", values: [], basin: { source: { manual: true } }, T: { values: [100] },
+    methods: [{ id: "gauge", name: "Estación", role: "governs", source: "MC", station: { runId: sfB }, values: { 100: { Q: 50, Q_gauge: 31, f_inst: 1.6, f_area: 1 } } }] }, c);
+  c.adopted = { streamflow: { runId: sfA, justification: "x" }, design_flow: { runId: df, justification: "y" } };
+  const out = await run("report", writeCase(d, c));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.ok(out.result.flags.some((f) => f.code === "chain_mismatch" && f.message.includes(sfB)));
+  assert.deepEqual(out.result.report.chapters, ["streamflow", "design_flow"]);
+  const xml = docOf(out)["word/document.xml"].toString("utf8");
+  assert.ok(xml.includes("Estación fluviométrica") && xml.includes("Factor a caudal instantáneo"));
+});

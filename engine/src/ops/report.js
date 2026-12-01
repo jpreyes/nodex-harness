@@ -18,6 +18,7 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
 const STAGES = [
   { key: "watershed", op: "watershed", title: "Cuenca aportante" },
+  { key: "streamflow", op: "streamflow", title: "Estación fluviométrica" },
   { key: "design_flow", op: "design_flow", title: "Hidrología: caudal de diseño" },
   { key: "culvert", op: "culvert", title: "Alcantarilla" },
   { key: "bridge", op: "bridge", title: "Puente" },
@@ -25,6 +26,7 @@ const STAGES = [
 // inputs of the case each stage depends on (to detect a run older than the case it is reported in)
 const DEPENDS = {
   watershed: (c) => ({ site: c.site, w: c.inputs?.watershed }),
+  streamflow: (c) => ({ s: c.structure, w: c.inputs?.streamflow }),
   design_flow: (c) => ({ s: c.structure, d: c.inputs?.design_flow, r: c.inputs?.rainfall, rp: c.inputs?.return_period }),
   culvert: (c) => ({ s: c.structure, w: c.inputs?.culvert, rp: c.inputs?.return_period }),
   bridge: (c) => ({ s: c.structure, w: c.inputs?.bridge }),
@@ -80,7 +82,7 @@ function loadStages(caseData, casePath) {
     runs[s.key] = { ...r, adopted: ad, snapshot };
   }
   if (errs.length) reject(errs);
-  if (!Object.keys(runs).length) reject(["nothing to report: adopt at least one run in adopted.watershed / design_flow / culvert / bridge { runId, justification }"]);
+  if (!Object.keys(runs).length) reject(["nothing to report: adopt at least one run in adopted.watershed / streamflow / design_flow / culvert / bridge { runId, justification }"]);
   return runs;
 }
 
@@ -97,6 +99,11 @@ function chainChecks(caseData, runs, flag) {
     if (ws && b?.runId !== ws.adopted.runId) add("chain_mismatch", `el caudal (${df.adopted.runId}) se calculó con la cuenca ${b?.runId ?? "dada a mano"}, no con la adoptada ${ws.adopted.runId}`);
     if (!ws && b?.runId) add("chain_incomplete", `el caudal usa la cuenca ${b.runId}, que no está adoptada en adopted.watershed`);
     if (!b?.runId) flag("basin_manual", "la cuenca del caudal de diseño se dio a mano en el caso (sin corrida watershed)");
+    const gs = df.result.methods?.find((m) => m.id === "gauge")?.station;
+    const sf = runs.streamflow;
+    if (gs?.runId && sf && gs.runId !== sf.adopted.runId) add("chain_mismatch", `el caudal (${df.adopted.runId}) usó la estación de la corrida ${gs.runId}, no la adoptada ${sf.adopted.runId}`);
+    if (gs?.runId && !sf) add("chain_incomplete", `el caudal usa la estación de la corrida ${gs.runId}, que no está adoptada en adopted.streamflow`);
+    if (sf && !gs?.runId) flag("streamflow_unused", `la estación adoptada (${sf.adopted.runId}) no entra en el caudal de diseño: es solo antecedente`);
   }
   if (st) {
     const f = (st.result.culvert ?? st.result.bridge)?.flows;
@@ -150,7 +157,25 @@ function chapterWatershed(d, r, caseData) {
   toVerify(d, r);
 }
 
-const HU_KEYS = { P_tc: ["Lluvia en Tc", "mm"], Pe: ["Precipitación efectiva", "mm"], tp_h: ["Retardo tp", "h"], tB_h: ["Tiempo base tB", "h"], tPeak_h: ["Tiempo al peak", "h"], tR_h: ["Duración unitaria tR", "h"], qp: ["Caudal unitario peak qp", "m³/s/mm"], N: ["Bloques de lluvia", "—"], C: ["Coeficiente de escorrentía C", "—"], i: ["Intensidad en Tc", "mm/h"], P_daily: ["Lluvia diaria", "mm"], Q10_md: ["Q10 medio diario", "m³/s"], alfa: ["Coeficiente α", "—"] };
+const HU_KEYS = { Q_gauge: ["Cuantil en la estación", "m³/s"], f_inst: ["Factor a caudal instantáneo", "—"], f_area: ["Factor de transposición por área", "—"], f_rain: ["Factor por lluvia", "—"], P_tc: ["Lluvia en Tc", "mm"], Pe: ["Precipitación efectiva", "mm"], tp_h: ["Retardo tp", "h"], tB_h: ["Tiempo base tB", "h"], tPeak_h: ["Tiempo al peak", "h"], tR_h: ["Duración unitaria tR", "h"], qp: ["Caudal unitario peak qp", "m³/s/mm"], N: ["Bloques de lluvia", "—"], C: ["Coeficiente de escorrentía C", "—"], i: ["Intensidad en Tc", "mm/h"], P_daily: ["Lluvia diaria", "mm"], Q10_md: ["Q10 medio diario", "m³/s"], alfa: ["Coeficiente α", "—"] };
+
+function chapterStreamflow(d, r) {
+  const res = r.result, st = res.station ?? {};
+  const val = (id) => res.values.find((x) => x.id === id);
+  d.h(1, "Estación fluviométrica", { pageBreak: true });
+  d.h(2, "Registro");
+  const prov = res.frequency?.source ?? {};
+  d.p(`Estación ${st.name ?? ""} (código BNA ${st.code ?? "—"})${st.lat != null ? `, en ${fmt(st.lat, "°", 4)}° de latitud y ${fmt(st.lon, "°", 4)}° de longitud` : ""}${st.basin ? `, cuenca ${st.basin}` : ""}. ` +
+    `Se analizan los máximos anuales del caudal medio diario por año hidrológico (${prov.hydrologicalYear ?? "abril–marzo"}), descartando los años con completitud menor que ${fmt((prov.minCompleteness ?? 0.8) * 100, "%", 0)} %: quedan ${fmt(val("n_years")?.value, "-", 0)} años.`);
+  d.p(`El ingeniero adoptó esta estación con la justificación: «${r.adopted.justification}».`);
+  const rows = res.values.filter((v) => /^qmd_T/.test(v.id)).map((v) => [`T = ${v.id.replace("qmd_T", "")} años`, fmt(v.value, "m3/s")]);
+  d.h(2, "Análisis de frecuencia");
+  d.p(`Distribución ${res.frequency?.distribution ?? "—"} (koi-flow frecuencia.js), según 3.702.302: el modelo lo elige el proyectista.`);
+  if (rows.length) d.table([{ head: "Período de retorno", w: 3 }, { head: "Q medio diario máximo (m³/s)", w: 3, align: "right" }], rows,
+    { caption: "Caudales medios diarios máximos en la estación", source: `${MC_EDITION}, 3.702.3 y 3.702.302; datos DGA vía CR2. Corrida ${r.adopted.runId}.` });
+  d.note("Son caudales medios diarios: el caudal de diseño es el máximo instantáneo, que se obtiene con el factor de conversión en el capítulo de hidrología.");
+  toVerify(d, r);
+}
 
 function chapterDesignFlow(d, r) {
   const res = r.result, gov = res.methods?.find((m) => m.role === "governs");
@@ -162,6 +187,12 @@ function chapterDesignFlow(d, r) {
   d.p(`Cuenca de ${fmt(b.A, "km2")} km², cauce principal de ${fmt(b.L, "km")} km con pendiente media ${fmt(b.S, "m/m")} m/m` +
     `${b.lat != null ? `, centroide en ${fmt(b.lat, "°", 2)}° de latitud` : ""}. Períodos de retorno: ${Ts.join(" y ")} años; fuente: ${res.T?.source ?? "Tabla 3.702.2.B"}.`);
   if (gov) d.p([`Gobierna el método `, { t: gov.name, b: true }, ` (${res.governs?.reason ?? gov.range}; ${gov.source})${gov.zone ? `, zona ${gov.zone} ${gov.zoneNote ? `(${gov.zoneNote})` : ""}` : ""}.`]);
+  if (gov?.id === "gauge") {
+    const g = gov.station ?? {};
+    d.p(`Caudal = cuantil de la estación${g.daily ? ` (máximo medio diario) × factor a caudal instantáneo (${g.factorNote})` : " (crecidas instantáneas)"}` +
+      `${g.atSite ? "; la estación está en el sitio, no se transpone" : ` × (A/Ac)^0,88, con A = ${fmt(b.A, "km2")} km² y Ac = ${fmt(g.area_km2, "km2")} km²`}.` +
+      `${g.runId ? ` Estación de la corrida ${g.runId}.` : g.reference ? ` Cuantiles tomados de: ${g.reference}.` : ""}`);
+  }
   const contrasts = (res.methods ?? []).filter((m) => m.role !== "governs");
   if (contrasts.length) d.p(`Como contraste se calcularon: ${contrasts.map((m) => `${m.name} (${m.source})`).join("; ")}.`);
 
@@ -315,7 +346,7 @@ function flatten(obj, prefix = "", out = []) {
   else out.push([prefix, raw(obj)]);
   return out;
 }
-const INPUT_KEYS = { watershed: ["site", "inputs.watershed"], design_flow: ["inputs.design_flow", "inputs.rainfall", "inputs.return_period"], culvert: ["inputs.culvert", "inputs.return_period"], bridge: ["inputs.bridge"] };
+const INPUT_KEYS = { watershed: ["site", "inputs.watershed"], streamflow: ["inputs.streamflow"], design_flow: ["inputs.design_flow", "inputs.rainfall", "inputs.return_period"], culvert: ["inputs.culvert", "inputs.return_period"], bridge: ["inputs.bridge"] };
 
 function annexes(d, runs) {
   d.hPlain(1, "Anexo A. Valores con su trazabilidad", { pageBreak: true });
@@ -334,8 +365,8 @@ function annexes(d, runs) {
     if (!r?.snapshot) continue;
     const rows = [];
     rows.push(["structure", `${r.snapshot.structure?.type ?? "—"}${r.snapshot.structure?.roadCategory ? ` · ${r.snapshot.structure.roadCategory}` : ""}`]);
-    const up = { design_flow: "watershed", culvert: "design_flow", bridge: "design_flow" }[s.key];
-    if (up && r.snapshot.adopted?.[up]?.runId) rows.push([`adopted.${up}.runId`, r.snapshot.adopted[up].runId]);
+    const ups = { design_flow: ["watershed", "streamflow"], culvert: ["design_flow"], bridge: ["design_flow"] }[s.key] ?? [];
+    for (const up of ups) if (r.snapshot.adopted?.[up]?.runId) rows.push([`adopted.${up}.runId`, r.snapshot.adopted[up].runId]);
     for (const path of INPUT_KEYS[s.key]) {
       const v = path.split(".").reduce((o, k) => o?.[k], r.snapshot);
       if (v != null) flatten(v, path, rows);
@@ -396,6 +427,7 @@ export default {
     d.bullets([
       `Manual de Carreteras, Volumen 3 (${MC_EDITION}): 3.702 hidrología${runs.culvert ? ", 3.703 alcantarillas" : ""}${runs.bridge ? ", 3.707 puentes y socavación" : ""}.`,
       ...(runs.design_flow ? ["DGA (1995), Manual de cálculo de crecidas y caudales mínimos en cuencas sin información fluviométrica."] : []),
+      ...(runs.streamflow ? ["Registros fluviométricos de la DGA, compilados por el CR2 (Centro de Ciencia del Clima y la Resiliencia)."] : []),
       ...(runs.culvert ? ["FHWA HDS-5, Hydraulic Design of Highway Culverts (polinomios de control de entrada)."] : []),
       ...(runs.watershed ? [`${runs.watershed.result.dem?.name ?? "Modelo de elevación"} para la delimitación de la cuenca.`] : []),
       `Motor de cálculo: nxh ${ENGINE.version}, contrato HIDRO ${CONTRACT_VERSION}; koi-flow ${KOI_PINNED_COMMIT.slice(0, 7)} (hidráulica 1D, frecuencia, métodos DGA).`,
@@ -413,6 +445,7 @@ export default {
       { caption: "Decisiones adoptadas en el caso", small: true });
 
     if (runs.watershed) chapterWatershed(d, runs.watershed, caseData);
+    if (runs.streamflow) chapterStreamflow(d, runs.streamflow);
     if (runs.design_flow) chapterDesignFlow(d, runs.design_flow);
     if (runs.culvert) chapterCulvert(d, runs.culvert);
     if (runs.bridge) chapterBridge(d, runs.bridge);
