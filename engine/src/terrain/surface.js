@@ -32,29 +32,51 @@ export function suggestLayers(parsed, sugerirCapas) {
   return { layers, koi: s.terreno, excluded };
 }
 
+const allZero = (e) => e.puntos.length > 0 && e.puntos.every((p) => p.z === 0);
+/** A LINE enters the surface as a breakline when both ends carry an elevation. */
+const lineWithZ = (e) => e.tipo === "linea" && e.puntos.length === 2 && e.puntos.every((p) => Number.isFinite(p.z) && p.z !== 0);
+
 /** Counts of what the chosen layers contribute. */
 export function layerCounts(parsed, layers, useText) {
   const sel = new Set(layers);
-  const n = { faces: 0, polylines: 0, points: 0, lines: 0, texts: 0, texts_used: 0, vertices: 0 };
+  const n = { faces: 0, polylines: 0, points: 0, blocks: 0, lines: 0, lines_used: 0, texts: 0, texts_used: 0, zero_z: 0, vertices: 0 };
   for (const e of parsed.entidades) {
     if (!sel.has(e.capa)) continue;
-    if (e.tipo === "cara") n.faces++; else if (e.tipo === "polilinea") n.polylines++; else if (e.tipo === "punto") n.points++; else if (e.tipo === "linea") n.lines++;
-    else if (e.tipo === "texto") { n.texts++; if (useText && Number.isFinite(e.valor)) n.texts_used++; continue; }
+    if (e.tipo === "texto") { n.texts++; if (useText && Number.isFinite(e.valor)) n.texts_used++; continue; }
+    if (e.tipo === "linea") { n.lines++; if (lineWithZ(e)) n.lines_used++; else continue; }
+    else if (allZero(e)) { n.zero_z++; continue; }
+    else if (e.tipo === "cara") n.faces++; else if (e.tipo === "polilinea") n.polylines++; else if (e.tipo === "punto") { if (e.bloque) n.blocks++; else n.points++; }
     n.vertices += e.puntos.length;
   }
   return n;
 }
 
 /**
+ * What koi-flow's surface builder is given: LINEs with z at both ends as two-vertex breaklines (koi-flow
+ * leaves LINE out), and no geometry whose every vertex is at z = 0 (2D drawing on a terrain layer).
+ */
+export function surfaceView(parsed, layers) {
+  const sel = new Set(layers);
+  const entidades = [];
+  for (const e of parsed.entidades) {
+    if (!sel.has(e.capa)) continue;
+    if (e.tipo === "linea") { if (lineWithZ(e)) entidades.push({ ...e, tipo: "polilinea", linea: true }); continue; }
+    if (e.tipo !== "texto" && allZero(e)) continue;
+    entidades.push(e);
+  }
+  return { ...parsed, entidades };
+}
+
+/**
  * Build the metric surface of the chosen layers with koi-flow and its coverage.
  * @param {any} parsed parseDXF output @param {string[]} layers
- * @param {{ method?: "auto"|"tin"|"contours", cell_m?: number, coverage_m?: number, useText?: boolean, maxNodes?: number }} o
+ * @param {{ method?: "auto"|"tin"|"contours", cell_m?: number, coverage_m?: number, useText?: boolean, maxNodes?: number, raw?: boolean }} o raw: the entities as given (a survey base)
  */
 export async function buildCadSurface(parsed, layers, o = {}) {
   const { interp } = await koi();
   const metodo = o.method === "contours" ? "curvas" : o.method === "tin" ? "tin" : "auto";
-  // koi-flow's LINE entities are not part of its surface (only faces, polylines, points and texts)
-  const demM = interp.construirDEMmetrico(parsed, layers, { paso: o.cell_m, metodo, usarCotasTexto: !!o.useText, maxNodos: o.maxNodes ?? 4_000_000, iters: o.iters });
+  // koi-flow's LINE entities are not part of its surface: those with z go in as breaklines (surfaceView)
+  const demM = interp.construirDEMmetrico(o.raw ? parsed : surfaceView(parsed, layers), layers, { paso: o.cell_m, metodo, usarCotasTexto: !!o.useText, maxNodos: o.maxNodes ?? 4_000_000, iters: o.iters });
   const { nx, ny, dx, dy, mask } = demM;
   const method = demM.metodo === "tin" ? "tin" : "contours";
   // data nodes: the rasterised TIN (mask 1) or the burned contours and points (mask 2)
@@ -142,9 +164,8 @@ export async function fuse(surf, map, T, base, o) {
       if (base && base[i] !== NODATA && Number.isFinite(base[i]) && dIn[nr * demM.nx + nc] <= edgeBand) edgeDiffs.push(zc[i] - base[i]);
     }
   }
-  edgeDiffs.sort((a, b) => a - b);
-  const q = (f) => (edgeDiffs.length ? edgeDiffs[Math.min(edgeDiffs.length - 1, Math.floor(f * edgeDiffs.length))] : null);
-  const edge = { n: edgeDiffs.length, median: q(0.5), p10: q(0.1), p90: q(0.9) };
+  const edge = robustStats(edgeDiffs);
+  edge.ring_m = edgeBand;
   const baseDz = o.base_dz === "auto" ? edge.median ?? 0 : o.base_dz ?? 0;
   const z = new Float32Array(W * H).fill(NODATA);
   let nCad = 0, nBase = 0, nNone = 0;
@@ -158,7 +179,24 @@ export async function fuse(surf, map, T, base, o) {
     else { w[i] = 0; nNone++; continue; }
     if (w[i] >= 0.5) nCad++; else nBase++;
   }
-  return { z, w, edge, baseDz, counts: { cad: nCad, base: nBase, nodata: nNone } };
+  // the plan's own surface (before the blend), for sections that keep their floodplains (profiles splice)
+  const zcad = new Float32Array(W * H);
+  for (let i = 0; i < zc.length; i++) zcad[i] = Number.isFinite(zc[i]) ? zc[i] : NODATA;
+  return { z, w, zcad, edge, baseDz, counts: { cad: nCad, base: nBase, nodata: nNone } };
+}
+
+/**
+ * Robust statistics of differences: median, the 10/25/75/90 % quantiles, the median absolute deviation
+ * and its normal-consistent sigma (1.4826·MAD). Null fields when there is no difference.
+ * @param {number[]} d
+ */
+export function robustStats(d) {
+  const a = [...d].sort((x, y) => x - y);
+  const q = (f) => (a.length ? a[Math.min(a.length - 1, Math.floor(f * a.length))] : null);
+  const median = q(0.5);
+  const dev = a.map((v) => Math.abs(v - median)).sort((x, y) => x - y);
+  const mad = dev.length ? dev[Math.floor(0.5 * dev.length)] : null;
+  return { n: a.length, median, p10: q(0.1), p25: q(0.25), p75: q(0.75), p90: q(0.9), mad, sigma: mad == null ? null : 1.4826 * mad };
 }
 
 export { NODATA };

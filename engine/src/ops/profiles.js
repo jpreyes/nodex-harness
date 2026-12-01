@@ -19,6 +19,8 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => typeof v === "number" && Number.isFinite(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
 const LAYOUT_CELL_M = 5; // a surface DEM coarser than this is for layout only
+const TERRAIN_MODES = ["surface", "splice"];
+const STEP_FLAG_M = 0.5; // a splice junction step above this is flagged
 
 function checkInputs(p, reach) {
   const e = checkReach(reach).map((x) => `inputs.${x}`);
@@ -26,7 +28,14 @@ function checkInputs(p, reach) {
   const w = p ?? {};
   const src = w.source ?? "dem";
   if (!["dem", "survey", "terrain"].includes(src)) e.push('profiles.source: "dem", "survey" or "terrain"');
-  if (src === "terrain" && w.terrain != null && !(isObj(w.terrain) && typeof w.terrain.runId === "string" && RUN_ID_RE.test(w.terrain.runId))) e.push("profiles.terrain: { runId } of a terrain run (default: adopted.terrain)");
+  if (src === "terrain" && w.terrain != null) {
+    const t = w.terrain;
+    if (!isObj(t) || (t.runId != null && !(typeof t.runId === "string" && RUN_ID_RE.test(t.runId)))) e.push("profiles.terrain: { runId?, mode?, junction_m? } of a terrain run (default runId: adopted.terrain)");
+    else {
+      if (t.mode != null && !TERRAIN_MODES.includes(t.mode)) e.push('profiles.terrain.mode: "surface" (the whole line from the fused surface) or "splice" (only the part on the CAD plan; the existing section outside)');
+      if (t.junction_m != null && !(num(t.junction_m) && t.junction_m >= 0 && t.junction_m <= 50)) e.push("profiles.terrain.junction_m: m, between 0 (a step at the plan's edge) and 50 (a linear blend over that length inside the plan)");
+    }
+  }
   if (w.sections != null && !(Array.isArray(w.sections) && w.sections.every((x) => typeof x === "string"))) e.push("profiles.sections: ids of reach sections (all when absent)");
   if (w.step_m != null && !(num(w.step_m) && w.step_m > 0)) e.push("profiles.step_m: m, > 0");
   if (src === "dem" && w.dem != null && !(isObj(w.dem) && (w.dem.path ? typeof w.dem.path === "string" : (w.dem.source ?? "glo30") === "glo30"))) e.push('profiles.dem: { "source": "glo30" } or { "path": "...", "resolution_m"? } (default: inputs.watershed.dem)');
@@ -106,11 +115,13 @@ export default {
 
     const zmin = (pts) => Math.min(...pts.map((q) => q.z));
     const methodDem = dem ? `${dem.name}, celda ${dem.cell_m} m, ${dem.crs}; interpolación bilineal entre centros de celda cada ${p.step_m ?? dem.cell_m / 2} m` : null;
-    const methodTerrain = terrain ? `superficie de la corrida terrain ${terrain.runId} (${terrain.cad.file}, capas ${terrain.cad.layers.join(", ")}, ${terrain.cad.method === "tin" ? "TIN" : "curvas"}, ${terrain.crs}; base ${terrain.base}), celda ${terrain.cell_m} m; interpolación bilineal entre centros de celda cada ${terrain.step_m} m` : null;
+    const methodTerrain = terrain ? `${terrain.mode === "splice" ? "empalme del plano CAD en las secciones existentes, desde" : "superficie de"} la corrida terrain ${terrain.runId} (${terrain.cad.file}, capas ${terrain.cad.layers.join(", ")}, ${terrain.cad.method === "tin" ? "TIN" : "curvas"}, ${terrain.crs}; base ${terrain.base}), celda ${terrain.cell_m} m; interpolación bilineal entre centros de celda cada ${terrain.step_m} m` : null;
     const methodSurvey = survey ? `puntos de ${survey.file} (${survey.crs}) a menos de ${survey.buffer_m} m de la línea, proyectados sobre ella` : null;
-    const used = { source: src, sections: ids, ...(terrain ? { terrain: terrain.runId, surface_sha256: terrain.surface_sha256 } : {}), ...(dem ? { dem: `${dem.name}${dem.file ? ` (${dem.file})` : ""}`, dem_sha256: dem.sha256 } : {}), ...(survey ? { survey: survey.file, survey_sha256: survey.sha256 } : {}) };
+    const used = { source: src, sections: ids, ...(terrain ? { terrain: terrain.runId, surface_sha256: terrain.surface_sha256, mode: terrain.mode, ...(terrain.mode === "splice" ? { junction_m: terrain.junction_m } : {}) } : {}), ...(dem ? { dem: `${dem.name}${dem.file ? ` (${dem.file})` : ""}`, dem_sha256: dem.sha256 } : {}), ...(survey ? { survey: survey.file, survey_sha256: survey.sha256 } : {}) };
     const assumptions = src === "terrain"
-      ? ["la línea de la sección va de la ribera izquierda a la derecha mirando hacia aguas abajo; s es la distancia desde su primer punto", "dentro de la cobertura del plano CAD manda el plano; fuera, la base de la corrida terrain"]
+      ? ["la línea de la sección va de la ribera izquierda a la derecha mirando hacia aguas abajo; s es la distancia desde su primer punto", terrain.mode === "splice"
+        ? `empalme: dentro de la cobertura del plano CAD, el plano sin mezcla; fuera, los puntos de la sección existente (mismo s sobre la misma línea)${terrain.junction_m ? `; transición lineal de ${terrain.junction_m} m hacia adentro del borde del plano` : "; escalón explícito en el borde del plano, informado por sección"}`
+        : "dentro de la cobertura del plano CAD manda el plano; fuera, la base de la corrida terrain"]
       : src === "dem"
       ? ["la línea de la sección va de la ribera izquierda a la derecha mirando hacia aguas abajo; s es la distancia desde su primer punto", "superficie del DEM: no ve bajo el agua"]
       : ["la línea de la sección va de la ribera izquierda a la derecha mirando hacia aguas abajo; s es la distancia desde su primer punto", "los puntos se proyectan perpendicularmente sobre la línea; los que caen más allá de sus extremos quedan fuera"];
@@ -155,30 +166,124 @@ function cutTerrain(caseData, casePath, secs, p, flag) {
   const g = readGeoTiff(readFileSync(f.path));
   const zone = { zone: res.cad.crs.zone, south: res.cad.crs.south };
   const step = p.step_m ?? g.cell / 2;
+  const mode = p.terrain?.mode ?? "surface", junction = p.terrain?.junction_m ?? 0;
+  const cadBand = g.bands.length >= 3;
+  if (mode === "splice" && !cadBand) flag("terrain_no_cad_band", `la corrida ${runId} no guarda la cota del plano sin mezcla (corrida anterior a la banda z_cad): el empalme usa solo donde el plano pesa 100 %; la franja de mezcla queda con la sección existente. Reconstruya la superficie para empalmar hasta el borde del plano`);
   const fr = frameOf(caseData.inputs.reach.axis);
   const sections = secs.map((s) => {
     const P = s.line.map(fr.fwd), L = cumLength(P).at(-1);
     const n = Math.min(499, Math.max(2, Math.ceil(L / step - 0.01)));
-    const pts = [];
-    let nodata = 0, cad = 0;
+    const samples = [];
     for (let k = 0; k <= n; k++) {
       const t = (L * k) / n, q = pointAt(P, t), [lon, lat] = fr.inv([q.x, q.y]), u = toUtm(lon, lat, zone);
-      const z = sampleGrid(g, u.x, u.y, 0);
-      if (z == null) { nodata++; continue; }
-      if ((sampleGrid(g, u.x, u.y, 1) ?? 0) >= 0.5) cad++;
-      pts.push({ s: +t.toFixed(3), z: +z.toFixed(3) });
+      const z = sampleGrid(g, u.x, u.y, 0), w = sampleGrid(g, u.x, u.y, 1) ?? 0;
+      const zc = cadBand ? sampleGrid(g, u.x, u.y, 2) : z != null && w >= 0.999 ? z : null;
+      samples.push({ s: t, z, w, zc });
+    }
+    const pts = [];
+    let nodata = 0, cad = 0;
+    for (const q of samples) {
+      if (q.z == null) { nodata++; continue; }
+      if (q.w >= 0.5) cad++;
+      pts.push({ s: +q.s.toFixed(3), z: +q.z.toFixed(3) });
     }
     const x = { id: s.id, line: s.line, length_m: +L.toFixed(3), step_m: +(L / n).toFixed(3), pts, n_points: pts.length, nodata, cad_share: pts.length ? +(cad / pts.length).toFixed(3) : 0 };
-    if (nodata) flag("terrain_partial_coverage", `sección ${x.id}: ${nodata} punto(s) fuera de la superficie de ${runId}; quedaron fuera`);
-    if (pts.length < 3) x.problem = "menos de 3 puntos con dato en la superficie";
+    if (mode === "splice") {
+      const sp = spliceSection(s, samples, { junction, step: L / n });
+      if (sp.fallback) flag(`splice_${sp.fallback}`, sp.fallback === "no_existing"
+        ? `secciones sin puntos existentes (${secs.filter((q) => !(q.pts?.length >= 2)).map((q) => q.id).join(", ")}): el empalme no tiene planicies que conservar; se cortaron enteras de la superficie (plano y base)`
+        : `secciones cuya línea cambió después de cortar sus puntos (${secs.filter((q) => q.provenance?.stale).map((q) => q.id).join(", ")}): sus puntos no corresponden a la línea; se cortaron enteras de la superficie`);
+      else Object.assign(x, { pts: sp.pts, n_points: sp.pts.length, nodata: 0, cad_share: sp.cad_share, splice: sp.info });
+    } else if (nodata) flag("terrain_partial_coverage", `sección ${x.id}: ${nodata} punto(s) fuera de la superficie de ${runId}; quedaron fuera`);
+    if (x.pts.length < 3) x.problem = "menos de 3 puntos con dato en la superficie";
     return x;
   });
-  const base = sections.filter((x) => !x.problem && x.cad_share < 1);
-  if (base.length) flag("terrain_base_in_section", `secciones ${base.map((x) => `${x.id} (${Math.round(x.cad_share * 100)} % del plano)`).join(", ")}: parte del perfil viene de la base (${res.fuse?.base === "dem" ? "GLO-30" : res.fuse?.base}), fuera de la cobertura del plano`);
+  if (mode === "splice") {
+    const big = sections.filter((x) => x.splice?.steps.some((q) => q.dz != null && Math.abs(q.dz) > STEP_FLAG_M));
+    if (big.length) flag("splice_step", `escalón en el borde del plano mayor que ${STEP_FLAG_M} m en ${big.map((x) => `${x.id} (${x.splice.steps.filter((q) => q.dz != null).map((q) => `${q.side === "left" ? "izq." : "der."} ${q.dz > 0 ? "+" : ""}${q.dz.toFixed(2)} m`).join(", ")})`).join("; ")}: el plano y la sección existente no calzan en cota ahí; revise la referencia vertical${junction ? "" : " o use una transición (junction_m)"}`);
+    const none = sections.filter((x) => x.splice && !x.splice.cad.length);
+    if (none.length) flag("splice_outside_cad", `secciones ${none.map((x) => x.id).join(", ")} no tocan el plano: quedan como estaban`);
+  } else {
+    const base = sections.filter((x) => !x.problem && x.cad_share < 1);
+    if (base.length) flag("terrain_base_in_section", `secciones ${base.map((x) => `${x.id} (${Math.round(x.cad_share * 100)} % del plano)`).join(", ")}: parte del perfil viene de la base (${res.fuse?.base === "dem" ? "GLO-30" : res.fuse?.base}), fuera de la cobertura del plano`);
+  }
+  const kept = [...new Set(sections.filter((x) => x.splice).map((x) => x.splice.kept.source ?? "sin fuente"))];
   const terrain = {
     runId, file: f.path.split(/[\/]/).pop(), surface_sha256: run.manifest.outputs.find((o) => o.role === "terrain")?.sha256 ?? null,
     cad: { file: res.cad.file, sha256: res.cad.sha256, dxf_sha256: res.cad.dxf_sha256, layers: res.cad.layers, method: res.cad.method },
-    crs: res.cad.crs.label, offset: res.cad.offset, base: res.fuse?.base ?? "none", cell_m: g.cell, step_m: +step.toFixed(3),
+    crs: res.cad.crs.label, offset: res.cad.offset, base: mode === "splice" ? `sección existente (${kept.join(", ") || "—"})` : res.fuse?.base ?? "none", surface_base: res.fuse?.base ?? "none",
+    mode, ...(mode === "splice" ? { junction_m: junction } : {}), cell_m: g.cell, step_m: +step.toFixed(3),
   };
   return { sections, terrain };
+}
+
+/**
+ * Splice the CAD plan into an existing section: the samples of the line that fall on the plan (its own z,
+ * before the blend with the base) replace the existing points there; the existing points elsewhere stay.
+ * At each edge of the plan inside the line the step z_plan − z_existing is reported; with junction > 0 the
+ * plan's samples within that distance of the edge blend linearly into the existing section.
+ * @param {any} sec the existing reach section @param {{ s: number, zc: number|null }[]} samples along its line
+ * @param {{ junction: number, step: number }} o
+ */
+export function spliceSection(sec, samples, { junction, step }) {
+  if (sec.provenance?.stale) return { fallback: "stale_existing" };
+  if (!(Array.isArray(sec.pts) && sec.pts.length >= 2)) return { fallback: "no_existing" };
+  const ex = [...sec.pts].sort((a, b) => a.s - b.s);
+  const exAt = (s) => {
+    if (s < ex[0].s - 1e-9 || s > ex[ex.length - 1].s + 1e-9) return null;
+    for (let i = 1; i < ex.length; i++) if (s <= ex[i].s) { const a = ex[i - 1], b = ex[i]; return b.s === a.s ? b.z : a.z + ((b.z - a.z) * (s - a.s)) / (b.s - a.s); }
+    return ex[ex.length - 1].z;
+  };
+  const runs = [];
+  for (let k = 0; k < samples.length; k++) if (samples[k].zc != null) { if (runs.length && runs[runs.length - 1][1] === k - 1) runs[runs.length - 1][1] = k; else runs.push([k, k]); }
+  const last = samples.length - 1;
+  const r3 = (v) => +v.toFixed(3);
+  const keptInfo = { source: sec.source ?? null, ...(sec.provenance?.runId ? { runId: sec.provenance.runId } : {}), ...(sec.provenance?.file ? { file: sec.provenance.file } : {}), ...(sec.provenance?.sha256 ? { sha256: sec.provenance.sha256 } : {}) };
+  if (!runs.length) return { pts: ex.map((q) => ({ s: q.s, z: q.z })), cad_share: 0, info: { kept: keptInfo, cad: [], steps: [], junction_m: junction, kept_points: ex.length, cad_points: 0 } };
+  const tol = step / 2;
+  const S = samples.map((q) => q.s);
+  const inside = (s) => runs.some(([a, b]) => s >= S[a] - tol && s <= S[b] + tol);
+  const out = ex.filter((q) => !inside(q.s)).map((q) => ({ s: q.s, z: q.z, from: "existing" }));
+  const steps = [];
+  for (const [a, b] of runs) {
+    for (const [k, side] of [[a, "left"], [b, "right"]]) {
+      if ((side === "left" && k === 0) || (side === "right" && k === last)) continue; // the plan reaches the end of the line: no junction
+      const ze = exAt(S[k]);
+      steps.push({ side, s: r3(S[k]), z_cad: r3(samples[k].zc), z_existing: ze == null ? null : r3(ze), dz: ze == null ? null : r3(samples[k].zc - ze) });
+    }
+    for (let k = a; k <= b; k++) {
+      let z = samples[k].zc;
+      if (junction > 0) {
+        const d = Math.min(a > 0 ? S[k] - S[a] : Infinity, b < last ? S[b] - S[k] : Infinity);
+        const ze = d < junction ? exAt(S[k]) : null;
+        if (ze != null) { const t = d / junction; z = t * z + (1 - t) * ze; }
+      }
+      out.push({ s: S[k], z, from: "cad" });
+    }
+  }
+  out.sort((p, q) => p.s - q.s);
+  const pts = [];
+  for (const q of out) { const v = { s: r3(q.s), z: r3(q.z) }; if (pts.length && Math.abs(pts[pts.length - 1].s - v.s) < 1e-3) { if (q.from === "cad") pts[pts.length - 1] = v; continue; } pts.push(v); }
+  const nCad = out.filter((q) => q.from === "cad").length;
+  return {
+    pts, cad_share: +(nCad / out.length).toFixed(3),
+    info: { kept: keptInfo, cad: runs.map(([a, b]) => [r3(S[a]), r3(S[b])]), steps, junction_m: junction, kept_points: out.length - nCad, cad_points: nCad },
+  };
+}
+
+/**
+ * The splice record of a profiles run in the provenance of the sections it wrote (after applyProfiles):
+ * provenance.splice = { kept (the source of the points kept outside the plan), cad intervals, steps, junction_m }.
+ * Returns the case (mutated in place).
+ * @param {any} caseData output of applyProfiles @param {any} result the profiles run result
+ */
+export function withSpliceProvenance(caseData, result) {
+  if (result?.terrain?.mode !== "splice") return caseData;
+  for (const x of result.sections ?? []) {
+    const s = caseData.inputs?.reach?.sections?.find((q) => q.id === x.id);
+    if (!s || !x.splice || s.provenance?.runId == null) continue;
+    s.provenance.mode = "splice";
+    s.provenance.splice = { kept: x.splice.kept, cad: x.splice.cad, steps: x.splice.steps.map((q) => ({ side: q.side, s: q.s, dz: q.dz })), junction_m: x.splice.junction_m };
+  }
+  return caseData;
 }

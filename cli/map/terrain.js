@@ -21,8 +21,11 @@ const select = (opts, value, attrs = {}) => {
 };
 const field = (label, node) => el("div", {}, el("label", {}, label), node);
 const btn = (text, onclick, cls = "") => el("button", { class: cls, onclick }, text);
-const EPSG = [[32718, "UTM 18S WGS84 (EPSG:32718)"], [32719, "UTM 19S WGS84 (EPSG:32719)"], [5362, "SIRGAS-Chile UTM 18S (5362)"], [5361, "SIRGAS-Chile UTM 19S (5361)"],
-  [24878, "PSAD56 UTM 18S (24878)"], [24879, "PSAD56 UTM 19S (24879)"], [29188, "SAD69 UTM 18S (29188)"], [29189, "SAD69 UTM 19S (29189)"]];
+/** Common codes for the datalist; any code the engine knows can be typed (UTM WGS84/SIRGAS/PSAD56/SAD69, geographic). */
+const EPSG = [[32717, "UTM 17S WGS84"], [32718, "UTM 18S WGS84"], [32719, "UTM 19S WGS84"], [5362, "SIRGAS-Chile UTM 18S"], [5361, "SIRGAS-Chile UTM 19S"],
+  [31977, "SIRGAS 2000 UTM 17S"], [31978, "SIRGAS 2000 UTM 18S"], [31979, "SIRGAS 2000 UTM 19S"],
+  [24877, "PSAD56 UTM 17S"], [24878, "PSAD56 UTM 18S"], [24879, "PSAD56 UTM 19S"], [29187, "SAD69 UTM 17S"], [29188, "SAD69 UTM 18S"], [29189, "SAD69 UTM 19S"],
+  [4326, "lon/lat WGS84"], [4674, "lon/lat SIRGAS 2000"], [4248, "lon/lat PSAD56"], [4618, "lon/lat SAD69"]];
 
 let active = false;
 let T = null;            // GET /api/terrain
@@ -31,7 +34,8 @@ let runSel = null, runDetail = null;
 let showSurface = true;
 /** the engineer's choices (sent to inspect and build) */
 const o = { file: null, layers: null, crsMode: "auto", epsg: 32719, zone: 19, hemisphere: "S", datum: "WGS84", method: "auto", cell_m: null, coverage_m: null, use_text: false,
-  dx: 0, dy: 0, dz: 0, base: "dem", feather_m: null, base_dz: "", margin_m: null, demPath: null };
+  swapXY: "auto", block_z_tag: "", dx: 0, dy: 0, dz: 0, base: "dem", feather_m: null, base_dz: "", base_dz_from: null, margin_m: null, demPath: null,
+  surveyFile: null, surveyCrs: "", surveySurface: "", cutMode: "surface", junction_m: null };
 
 const layers = { preview: L.layerGroup().addTo(map), surface: L.layerGroup().addTo(map), handle: L.layerGroup().addTo(map) };
 
@@ -41,17 +45,20 @@ function fromCase(t) {
   const c = t.cad;
   o.file = c.file; o.layers = c.layers ?? null; o.method = c.method ?? "auto"; o.cell_m = c.cell_m ?? null; o.coverage_m = c.coverage_m ?? null; o.use_text = !!c.use_text;
   o.dx = c.offset?.dx ?? 0; o.dy = c.offset?.dy ?? 0; o.dz = c.offset?.dz ?? 0;
-  if (c.crs?.epsg) { o.crsMode = "epsg"; o.epsg = c.crs.epsg; } else if (c.crs?.zone) { o.crsMode = "zone"; o.zone = c.crs.zone; o.hemisphere = c.crs.hemisphere ?? "S"; o.datum = c.crs.datum ?? "WGS84"; }
+  o.swapXY = c.swapXY ?? "auto"; o.block_z_tag = c.block_z_tag ?? "";
+  if (c.crs?.epsg) { o.crsMode = "epsg"; o.epsg = c.crs.epsg; } else if (c.crs?.geographic) { o.crsMode = "geo"; o.datum = c.crs.datum ?? "WGS84"; } else if (c.crs?.zone) { o.crsMode = "zone"; o.zone = c.crs.zone; o.hemisphere = c.crs.hemisphere ?? "S"; o.datum = c.crs.datum ?? "WGS84"; }
   const f = t.fuse ?? { base: "none" };
   o.base = f.base ?? "dem"; o.feather_m = f.feather_m ?? null; o.base_dz = f.base_dz ?? ""; o.margin_m = f.margin_m ?? null; o.demPath = f.dem?.path ?? null;
+  o.surveyFile = f.survey?.file ?? null; o.surveyCrs = f.survey?.crs ?? ""; o.surveySurface = f.survey?.surface ?? "";
 }
 
 function cadBody() {
   return {
     file: o.file, ...(o.layers ? { layers: o.layers } : {}),
-    ...(o.crsMode === "epsg" ? { crs: { epsg: Number(o.epsg) } } : o.crsMode === "zone" ? { crs: { zone: Number(o.zone), hemisphere: o.hemisphere, datum: o.datum } } : {}),
+    ...(o.crsMode === "epsg" ? { crs: { epsg: Number(o.epsg) } } : o.crsMode === "zone" ? { crs: { zone: Number(o.zone), hemisphere: o.hemisphere, datum: o.datum } } : o.crsMode === "geo" ? { crs: { geographic: true, datum: o.datum } } : {}),
     method: o.method, ...(o.cell_m ? { cell_m: o.cell_m } : {}), ...(o.coverage_m != null ? { coverage_m: o.coverage_m } : {}),
     offset: { dx: o.dx, dy: o.dy, dz: o.dz }, ...(o.use_text ? { use_text: true } : {}),
+    ...(o.swapXY !== "auto" ? { swapXY: o.swapXY } : {}), ...(o.block_z_tag ? { block_z_tag: o.block_z_tag } : {}),
   };
 }
 
@@ -72,6 +79,9 @@ async function loadRun() {
   if (!runSel) return;
   const j = await api(`/api/terrain/run?id=${encodeURIComponent(runSel)}`);
   if (j.ok) runDetail = j;
+  // the vertical shift the run proposes goes into the field (shown, editable), never applied unseen
+  const pr = runDetail?.result?.fuse?.base_dz_proposed;
+  if (pr && (o.base_dz === "" || o.base_dz_from === "proposal") && runDetail.result.fuse.base === o.base) { o.base_dz = pr.value; o.base_dz_from = "proposal"; }
 }
 
 let inspectSeq = 0;
@@ -177,7 +187,7 @@ function render() {
     const cb = el("input", { type: "checkbox" });
     cb.checked = chosen.has(l.name);
     cb.addEventListener("change", () => { const s = new Set(o.layers ?? insp.layers); if (cb.checked) s.add(l.name); else s.delete(l.name); o.layers = [...s]; reinspect(); });
-    const types = Object.entries(l.types).map(([k, v]) => `${v} ${k}`).join(", ");
+    const types = Object.entries(l.types).map(([k, v]) => `${v} ${k}`).join(", ") + (l.blocks ? ` · bloques ${l.blocks.withZ}/${l.blocks.count} con cota${l.blocks.tags.length ? ` (atributos ${l.blocks.tags.join(", ")})` : ""}` : "") + (l.polyfaceFaces ? ` · ${l.polyfaceFaces} caras de malla policara` : "");
     const tr = el("tr", { class: cb.checked ? "" : "off" }, el("td", {}, cb), el("td", {}, l.name, exclReason.has(l.name) ? el("div", { class: "muted" }, `fuera de la sugerencia: ${exclReason.get(l.name)}`) : null),
       el("td", {}, types), el("td", {}, `${Math.round(l.zShare * 100)} %`), el("td", {}, l.zmin != null ? `${nf(l.zmin, 2)} – ${nf(l.zmax, 2)}` : "—"));
     tbl.append(tr);
@@ -185,16 +195,25 @@ function render() {
   const c = insp.counts;
   P.append(el("h2", {}, el("span", { class: "step" }, "2 "), "Capas de terreno"),
     el("div", { class: "small muted" }, o.layers ? "Capas elegidas a mano." : "Marcadas: la sugerencia (geometría con cota, sin capas de estructura, agua o texto). Cambie lo que haga falta."),
-    tbl, el("div", { class: "small" }, `Elegidas: ${c.faces} caras 3D · ${c.polylines} polilíneas · ${c.points} puntos · ${c.lines} líneas (no se usan) · ${c.texts} textos`),
+    tbl, el("div", { class: "small" }, `Elegidas: ${c.faces} caras 3D · ${c.polylines} polilíneas · ${c.points} puntos · ${c.blocks ?? 0} bloques con cota · ${c.lines_used ?? 0} de ${c.lines} líneas con cota (como quiebres) · ${c.texts} textos${c.zero_z ? ` · ${c.zero_z} en z = 0 (no se usan)` : ""}`),
     el("div", { class: "row" }, btn("Volver a la sugerencia", () => { o.layers = null; reinspect(); }, "small secondary")));
+  const bt = el("input", { type: "text", placeholder: "auto: COTA, Z, ELEV, NIVEL…" }); bt.value = o.block_z_tag ?? "";
+  bt.addEventListener("change", () => { o.block_z_tag = bt.value.trim(); reinspect(); });
+  P.append(field("atributo de cota de los bloques (INSERT)", bt), el("div", { class: "small muted" }, "Los bloques de punto (PTO, COTA…) entran con la cota de su atributo; sin atributo reconocido, con la z de inserción. Escriba aquí el atributo si se llama distinto."));
   if (insp.warning) P.append(el("div", { class: "flag" }, el("b", {}, "plano"), insp.warning));
 
   // 3. CRS
   const crs = insp.crs;
-  const mode = select([["auto", `automático: ${crs?.label ?? "—"}`], ["epsg", "EPSG"], ["zone", "huso, hemisferio y datum"]], o.crsMode);
+  const mode = select([["auto", `automático: ${crs?.label ?? "—"}`], ["epsg", "EPSG"], ["zone", "huso, hemisferio y datum"], ["geo", "geográficas (lon/lat en grados)"]], o.crsMode);
   mode.addEventListener("change", () => { o.crsMode = mode.value; if (o.crsMode === "zone" && crs) { o.zone = crs.zone; o.hemisphere = crs.south ? "S" : "N"; } reinspect(); render(); });
   P.append(el("h2", {}, el("span", { class: "step" }, "3 "), "Sistema de coordenadas"), mode);
-  if (o.crsMode === "epsg") { const s = select(EPSG, o.epsg); s.addEventListener("change", () => { o.epsg = Number(s.value); reinspect(); }); P.append(s); }
+  if (o.crsMode === "epsg") {
+    const s = el("input", { type: "text", list: "tEpsgList", placeholder: "código EPSG, p. ej. 32718" }); s.value = String(o.epsg ?? "");
+    const dl = el("datalist", { id: "tEpsgList" }); for (const [v, t] of EPSG) dl.append(el("option", { value: String(v) }, t));
+    s.addEventListener("change", () => { const n = Number(s.value.trim().replace(/^EPSG:/i, "")); if (Number.isInteger(n)) { o.epsg = n; reinspect(); } else flash("err", "EPSG: un número"); });
+    P.append(s, dl, el("div", { class: "small muted" }, "UTM WGS84 (326zz norte, 327zz sur), SIRGAS (5361, 5362, 31965–31985), PSAD56 (24817–24821, 24877–24882), SAD69 (29168–29172, 29177–29195) o geográficas (4326, 4674, 5360, 4248, 4618)."));
+  }
+  if (o.crsMode === "geo") { const d = select(T.datums.map((x) => [x, x]), o.datum); d.addEventListener("change", () => { o.datum = d.value; reinspect(); }); P.append(field("datum de las coordenadas geográficas", d)); }
   if (o.crsMode === "zone") {
     const z = input(o.zone, { min: 1, max: 60, step: 1 }), h = select([["S", "sur"], ["N", "norte"]], o.hemisphere), d = select(T.datums.map((x) => [x, x]), o.datum);
     z.addEventListener("change", () => { o.zone = Number(z.value); reinspect(); }); h.addEventListener("change", () => { o.hemisphere = h.value; reinspect(); }); d.addEventListener("change", () => { o.datum = d.value; reinspect(); });
@@ -205,6 +224,16 @@ function render() {
       el("div", { class: "small muted" }, crs.detection?.motivo ?? ""), ...(crs.detection?.basis ? [el("div", { class: "small muted" }, crs.detection.basis)] : []),
       ...(crs.detection?.candidates ? [el("div", { class: "small muted" }, `Husos probados: ${crs.detection.candidates.map((x) => `${x.zone} (${x.distance_km ?? "?"} km del sitio)`).join(" · ")}`)] : []));
     if (!["WGS84", "SIRGAS"].includes(crs.datum)) P.append(el("div", { class: "flag" }, el("b", {}, "datum"), `${crs.label}: el paso a WGS84 es de 3 parámetros (error de algunos metros). Ajuste dx, dy contra la imagen o un punto conocido.`));
+  }
+  // X / Y order
+  const sw = insp.swap;
+  const swSel = select([["auto", `automático: ${sw ? (sw.detected ? "intercambiar" : "como está") : "—"}`], ["false", "X = este, Y = norte (como está)"], ["true", "intercambiar X e Y (plano en norte, este)"]], String(o.swapXY));
+  swSel.addEventListener("change", () => { o.swapXY = swSel.value === "auto" ? "auto" : swSel.value === "true"; reinspect(); });
+  P.append(field("orden de las coordenadas", swSel));
+  if (sw) {
+    P.append(el("div", { class: "small muted" }, `${sw.applied ? "Se intercambian X e Y" : "Se usan X e Y como están"}${sw.from === "auto" ? " (automático)" : " (elegido)"}: ${sw.basis}`));
+    if (sw.applied && sw.from === "auto") P.append(el("div", { class: "flag" }, el("b", {}, "X/Y"), "El plano se leyó como (norte, este) y se intercambiaron sus coordenadas automáticamente. Confírmelo con la ubicación en el mapa."));
+    if (!sw.applied && sw.detected) P.append(el("div", { class: "flag" }, el("b", {}, "X/Y"), "Las coordenadas parecen intercambiadas pero se eligió dejarlas como están."));
   }
 
   // 4. surface
@@ -229,21 +258,41 @@ function render() {
     el("div", { class: "row" }, btn("Sin ajuste (0, 0, 0)", () => { o.dx = o.dy = o.dz = 0; render(); }, "small secondary"), btn("Encuadrar el plano", fitTo, "small secondary")));
 
   // 6. fusion
-  const base = select([["dem", "Copernicus GLO-30 (30 m, superficie)"], ["project_dem", "DEM del proyecto (GeoTIFF)"], ["none", "sin base: solo el plano"]], o.base);
-  base.addEventListener("change", () => { o.base = base.value; render(); });
+  const base = select([["dem", "Copernicus GLO-30 (30 m, superficie)"], ["project_dem", "DEM del proyecto (GeoTIFF)"], ["survey", "levantamiento: puntos XYZ/CSV/XLSX o TIN LandXML"], ["none", "sin base: solo el plano"]], o.base);
+  base.addEventListener("change", () => { o.base = base.value; if (o.base_dz_from === "proposal") { o.base_dz = ""; o.base_dz_from = null; } render(); });
   const fe = input(o.feather_m, { min: 0, placeholder: "auto" }), bdz = el("input", { type: "text", placeholder: "0, un número o auto" }), mg = input(o.margin_m, { min: 0, placeholder: "auto" });
   bdz.value = String(o.base_dz ?? "");
   fe.addEventListener("change", () => { const v = numIn(fe.value); o.feather_m = v >= 0 ? v : null; });
-  bdz.addEventListener("change", () => { const t = bdz.value.trim(); o.base_dz = t === "" ? "" : t.toLowerCase() === "auto" ? "auto" : numIn(t); });
+  bdz.addEventListener("change", () => { const t = bdz.value.trim(); o.base_dz = t === "" ? "" : t.toLowerCase() === "auto" ? "auto" : numIn(t); o.base_dz_from = "hand"; render(); });
   mg.addEventListener("change", () => { const v = numIn(mg.value); o.margin_m = v >= 0 ? v : null; });
   P.append(el("h2", {}, el("span", { class: "step" }, "6 "), "Fusión con la base (planicies)"), field("base", base));
   if (o.base === "project_dem") {
     const dp = el("input", { type: "text", placeholder: "ruta del GeoTIFF, relativa al caso" }); dp.value = o.demPath ?? T.watershedDem?.path ?? "";
     dp.addEventListener("change", () => { o.demPath = dp.value.trim() || null; });
-    P.append(field("DEM del proyecto", dp));
+    P.append(field("DEM del proyecto", dp), baseUpload(".tif,.tiff", (file) => { o.demPath = file; }));
   }
-  if (o.base !== "none") P.append(el("div", { class: "grid3" }, field("franja de mezcla (m)", fe), field("desplazar base (m)", bdz), field("margen (m)", mg)),
-    el("div", { class: "small muted" }, "Dentro de la cobertura manda el plano; en la franja de mezcla, hacia adentro de su borde, pasa linealmente a la base. La base se puede subir o bajar (auto: la mediana de plano − base en el borde). La superficie abarca el plano, el margen y las secciones del tramo."));
+  if (o.base === "survey") {
+    const sp = el("input", { type: "text", placeholder: "archivo relativo al caso (.xyz, .csv, .txt, .xlsx, .kml, .shp, .xml LandXML)" }); sp.value = o.surveyFile ?? "";
+    sp.addEventListener("change", () => { o.surveyFile = sp.value.trim() || null; });
+    const sc = el("input", { type: "text", placeholder: "EPSG:32719, UTM 19S (vacío: el del archivo)" }); sc.value = o.surveyCrs ?? "";
+    sc.addEventListener("change", () => { o.surveyCrs = sc.value.trim(); });
+    const ss = el("input", { type: "text", placeholder: "LandXML: superficie (vacío: la de más triángulos)" }); ss.value = o.surveySurface ?? "";
+    ss.addEventListener("change", () => { o.surveySurface = ss.value.trim(); });
+    P.append(field("levantamiento", sp), el("div", { class: "grid3" }, field("sistema", sc), field("superficie LandXML", ss)),
+      baseUpload(".xyz,.csv,.txt,.xlsx,.xml", (file) => { o.surveyFile = file; }),
+      el("div", { class: "small muted" }, "Puntos: x, y, z (o este, norte, cota) con o sin encabezado; se interpolan (Laplace) dentro de su cobertura. LandXML: los triángulos de la superficie (TIN), con el sistema del archivo si lo declara."));
+  }
+  if (o.base !== "none") {
+    P.append(el("div", { class: "grid3" }, field("franja de mezcla (m)", fe), field("desplazar base (m)", bdz), field("margen (m)", mg)),
+      el("div", { class: "small muted" }, "Dentro de la cobertura manda el plano; en la franja de mezcla, hacia adentro de su borde, pasa linealmente a la base. La base se puede subir o bajar (auto: la mediana de plano − base en el borde). La superficie abarca el plano, el margen y las secciones del tramo."));
+    const pr = runDetail?.result?.fuse?.base === o.base ? runDetail.result.fuse.base_dz_proposed : null;
+    if (pr) {
+      P.append(el("div", { class: pr.spread_ok ? "box small" : "flag" }, el("b", {}, "Sesgo vertical estimado "),
+        `plano − base en el borde: ${pr.value >= 0 ? "+" : ""}${nf(pr.value, 2)} m (mediana de ${pr.n} celdas en un anillo de ${nf(pr.ring_m, 1)} m; p10 ${nf(pr.p10, 2)}, p90 ${nf(pr.p90, 2)}; dispersión ${nf(pr.sigma, 2)} m${pr.spread_ok ? "" : ", grande: un desplazamiento único no la corrige"}). `,
+        o.base_dz_from === "proposal" && o.base_dz === pr.value ? `Propuesto en «desplazar base»: se aplicará al construir de nuevo (bórrelo o cámbielo si no corresponde).` : pr.applied ? "Aplicado en esta corrida." : "",
+        o.base_dz !== pr.value ? btn(`Usar ${nf(pr.value, 2)} m`, () => { o.base_dz = pr.value; o.base_dz_from = "proposal"; render(); }, "small secondary") : null));
+    }
+  }
 
   P.append(el("div", { class: "row" }, btn("Construir superficie", build)));
   P.append(runsBox());
@@ -255,7 +304,9 @@ async function build() {
     base: o.base, ...(o.feather_m != null ? { feather_m: o.feather_m } : {}), ...(o.margin_m != null ? { margin_m: o.margin_m } : {}),
     ...(o.base_dz === "auto" ? { base_dz: "auto" } : Number.isFinite(o.base_dz) && o.base_dz !== "" ? { base_dz: o.base_dz } : {}),
     ...(o.base === "project_dem" ? { dem: { path: o.demPath ?? T.watershedDem?.path } } : {}),
+    ...(o.base === "survey" ? { survey: { file: o.surveyFile, ...(o.surveyCrs ? { crs: o.surveyCrs } : {}), ...(o.surveySurface ? { surface: o.surveySurface } : {}) } } : {}),
   };
+  if (o.base === "survey" && !o.surveyFile) { flash("err", "Indique o suba el archivo del levantamiento"); return; }
   const cad = cadBody();
   if (!cad.layers && insp) cad.layers = insp.layers; // what the engineer saw ticked is what gets built
   busy(true, "Construyendo la superficie del plano y fusionándola con la base…");
@@ -267,6 +318,25 @@ async function build() {
     showSurface = true;
     await load();
   } finally { busy(false); }
+}
+
+/** Upload a base surface (GeoTIFF, points or LandXML) into the case's .nxh/inputs and use it. */
+function baseUpload(accept, use) {
+  const f = el("input", { type: "file", accept });
+  return el("div", { class: "row" }, f, btn("Subir", async () => {
+    const file = f.files[0];
+    if (!file) return;
+    busy(true, `Subiendo ${file.name}…`);
+    try {
+      const u8 = new Uint8Array(await file.arrayBuffer());
+      let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      const j = await post("/api/terrain/base", { name: file.name, base64: btoa(s) });
+      if (!j.ok) { flash("err", `No se subió: ${j.error}`); return; }
+      use(j.file);
+      flash("ok", `Base subida: ${j.file} (sha256 ${j.sha256.slice(0, 12)}…).`);
+      render();
+    } finally { busy(false); }
+  }, "small secondary"));
 }
 
 function runsBox() {
@@ -290,8 +360,8 @@ function runsBox() {
     box.append(el("div", { class: "box small" }, el("b", {}, "Procedencia"),
       el("div", {}, `Plano ${r.cad.file} · sha256 ${r.cad.sha256.slice(0, 16)}…${cv ? ` · convertido a DXF por accoreconsole ${cv.converter?.version ?? ""} (DXF ${cv.dxf_sha256.slice(0, 16)}…)` : ""}`),
       el("div", {}, `Capas (${r.cad.layers_from === "case" ? "elegidas" : "sugeridas"}): ${r.cad.layers.join(", ")}`),
-      ...(r.cad.method ? [el("div", {}, `${r.cad.method === "tin" ? "TIN" : "curvas y puntos"} · celda ${nf(r.surface?.cell_m, 2)} m · cobertura ${nf(r.cad.coverage_m, 1)} m · ${r.cad.crs?.label ?? ""} · dx ${r.cad.offset?.dx} dy ${r.cad.offset?.dy} dz ${r.cad.offset?.dz} m`)] : []),
-      ...(r.fuse ? [el("div", {}, `Base: ${r.fuse.base === "dem" ? "GLO-30" : r.fuse.base === "project_dem" ? `DEM del proyecto ${r.fuse.dem?.file ?? ""}` : r.fuse.base}${r.fuse.dem?.sha256 ? ` (ventana ${r.fuse.dem.sha256.slice(0, 12)}…)` : ""} · franja ${nf(r.fuse.feather_m, 1)} m · base desplazada ${nf(r.fuse.base_dz, 2)} m${r.fuse.edge?.n ? ` · plano − base en el borde: mediana ${nf(r.fuse.edge.median, 2)} m (p10 ${nf(r.fuse.edge.p10, 2)}, p90 ${nf(r.fuse.edge.p90, 2)})` : ""}`)] : [])));
+      ...(r.cad.method ? [el("div", {}, `${r.cad.method === "tin" ? "TIN" : "curvas y puntos"} · celda ${nf(r.surface?.cell_m, 2)} m · cobertura ${nf(r.cad.coverage_m, 1)} m · ${r.cad.swap?.applied ? `X/Y intercambiados (${r.cad.swap.from === "auto" ? "automático" : "elegido"}) · ` : ""}${r.cad.crs?.label ?? ""} · dx ${r.cad.offset?.dx} dy ${r.cad.offset?.dy} dz ${r.cad.offset?.dz} m`)] : []),
+      ...(r.fuse ? [el("div", {}, `Base: ${r.fuse.base === "dem" ? "GLO-30" : r.fuse.base === "project_dem" ? `DEM del proyecto ${r.fuse.dem?.file ?? ""}` : r.fuse.base === "survey" ? `levantamiento ${r.fuse.survey?.file ?? ""}${r.fuse.survey?.format === "LandXML" ? ` (LandXML «${r.fuse.survey.surface}»)` : ""}` : r.fuse.base}${r.fuse.dem?.sha256 ? ` (ventana ${r.fuse.dem.sha256.slice(0, 12)}…)` : ""} · franja ${nf(r.fuse.feather_m, 1)} m · base desplazada ${nf(r.fuse.base_dz, 2)} m${r.fuse.edge?.n ? ` · plano − base en el borde: mediana ${nf(r.fuse.edge.median, 2)} m (p10 ${nf(r.fuse.edge.p10, 2)}, p90 ${nf(r.fuse.edge.p90, 2)})` : ""}`)] : [])));
   }
   for (const f of r.flags ?? []) box.append(el("div", { class: "flag" }, el("b", {}, f.code), f.message));
   if (r.sections?.length) {
@@ -315,19 +385,28 @@ function runsBox() {
   const only = el("input", { type: "checkbox" });
   box.append(el("h2", {}, el("span", { class: "step" }, "8 "), "Secciones desde la superficie"));
   if (!secs.length) box.append(el("div", { class: "msg info" }, "El tramo no tiene secciones: trácelas en el modo Tramo (eje y secciones) y vuelva aquí."));
-  else box.append(el("label", { class: "small" }, only, ` solo la sección elegida (${R.selected() ?? "ninguna"})`),
-    btn("Cortar secciones desde la superficie", async () => {
-      if (!(await R.saveIfDirty())) return;
-      const ids = only.checked && R.selected() ? [R.selected()] : undefined;
-      busy(true, "Cortando las secciones de la superficie…");
-      try {
-        const j = await post("/api/terrain/cut", { runId: d.runId, ...(ids ? { sections: ids } : {}) });
-        if (!j.ok) { flash("err", `No se cortaron: ${j.error}${j.restored ? " (el caso quedó como estaba)" : ""}`); return; }
-        const sk = j.skipped?.length ? ` Sin cortar: ${j.skipped.map((x) => `${x.id} (${x.why})`).join("; ")}.` : "";
-        flash("ok", `Corrida ${j.runId}: ${j.applied.length} sección(es) con geometría de la superficie.${sk}${(j.flags ?? []).map((f) => " " + f.message).join("")} En Tramo se pueden editar (bancos, n, puntos); un cambio a mano queda como «manual» con la procedencia anterior.`);
-        await R.reload({ keepDraft: false });
-      } finally { busy(false); }
-    }), el("div", { class: "small muted" }, "Muestrea la superficie a lo largo de cada línea (media celda, bilineal). El gráfico de la sección elegida está abajo."));
+  else {
+    const cm = select([["surface", "toda la línea desde la superficie (plano + base)"], ["splice", "solo el cauce del plano; fuera, la sección existente"]], o.cutMode);
+    cm.addEventListener("change", () => { o.cutMode = cm.value; render(); });
+    const jm = input(o.junction_m, { min: 0, max: 50, placeholder: "0: escalón" });
+    jm.addEventListener("change", () => { const v = numIn(jm.value); o.junction_m = v >= 0 ? v : null; });
+    box.append(field("modo", cm));
+    if (o.cutMode === "splice") box.append(field("transición en el borde del plano (m)", jm), el("div", { class: "small muted" }, "Empalme: dentro de la huella del plano se usa su cota (sin la mezcla con la base); fuera se conservan los puntos de la sección existente (HEC-RAS, levantamiento o a mano). En el borde queda un escalón, informado por sección, o una transición lineal de la longitud indicada hacia adentro del plano."));
+    box.append(el("label", { class: "small" }, only, ` solo la sección elegida (${R.selected() ?? "ninguna"})`),
+      btn("Cortar secciones desde la superficie", async () => {
+        if (!(await R.saveIfDirty())) return;
+        const ids = only.checked && R.selected() ? [R.selected()] : undefined;
+        busy(true, "Cortando las secciones de la superficie…");
+        try {
+          const j = await post("/api/terrain/cut", { runId: d.runId, ...(ids ? { sections: ids } : {}), mode: o.cutMode, ...(o.cutMode === "splice" && o.junction_m != null ? { junction_m: o.junction_m } : {}) });
+          if (!j.ok) { flash("err", `No se cortaron: ${j.error}${j.restored ? " (el caso quedó como estaba)" : ""}`); return; }
+          const sk = j.skipped?.length ? ` Sin cortar: ${j.skipped.map((x) => `${x.id} (${x.why})`).join("; ")}.` : "";
+          const st = j.splice?.length ? ` Escalones en el borde del plano: ${j.splice.filter((x) => x.steps.length).map((x) => `${x.id} ${x.steps.map((q) => (q.dz == null ? "—" : `${q.dz > 0 ? "+" : ""}${nf(q.dz, 2)}`)).join(" / ")} m`).join("; ") || "ninguno"}.` : "";
+          flash("ok", `Corrida ${j.runId}: ${j.applied.length} sección(es) ${j.mode === "splice" ? "con el cauce del plano empalmado en la sección existente" : "con geometría de la superficie"}.${st}${sk}${(j.flags ?? []).map((f) => " " + f.message).join("")} En Tramo se pueden editar (bancos, n, puntos); un cambio a mano queda como «manual» con la procedencia anterior.`);
+          await R.reload({ keepDraft: false });
+        } finally { busy(false); }
+      }), el("div", { class: "small muted" }, "Muestrea la superficie a lo largo de cada línea (media celda, bilineal). El gráfico de la sección elegida está abajo."));
+  }
   return box;
 }
 

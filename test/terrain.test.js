@@ -12,13 +12,15 @@ import { run } from "../engine/src/index.js";
 import { importKoi } from "../engine/src/koi.js";
 import { fromUtm, toUtm } from "../engine/src/reach/geo.js";
 import { applyProfiles, mergeReach, bridgeFromReach } from "../engine/src/reach/reach.js";
-import { readCad, inventory, findAccoreconsole, runConsole, convertDwg, checkDxf } from "../engine/src/terrain/cad.js";
-import { resolveCrs, cadMap } from "../engine/src/terrain/crs.js";
-import { suggestLayers } from "../engine/src/terrain/surface.js";
+import { readCad, inventory, findAccoreconsole, runConsole, convertDwg, checkDxf, parseElevation, withExtras } from "../engine/src/terrain/cad.js";
+import { resolveCrs, cadMap, checkCrs, detectSwap } from "../engine/src/terrain/crs.js";
+import { suggestLayers, layerCounts, robustStats, buildCadSurface } from "../engine/src/terrain/surface.js";
+import { readLandXml } from "../engine/src/terrain/landxml.js";
+import { spliceSection, withSpliceProvenance } from "../engine/src/ops/profiles.js";
 import { readGeoTiff, writeGeoTiff, sampleGrid, distanceTo, outlineRings } from "../engine/src/terrain/grid.js";
 import { pythonPath, pythonStatus } from "../engine/src/python.js";
 import { startMapServer } from "../cli/map/server.js";
-import { synthDxf, zAt, XC, X0, X1, Y0, Y1 } from "./cad-synth.js";
+import { synthDxf, extrasDxf, mapDxfXY, zAt, XC, X0, X1, Y0, Y1 } from "./cad-synth.js";
 import { tmp, writeCase } from "./helpers.js";
 
 const Z19S = { zone: 19, south: true };
@@ -181,6 +183,11 @@ test("terrain: fusion with a base — inside the plan the plan, outside the base
   // the edge statistics and the vertical mismatch (the plan is 5 to 15 m above this base)
   assert.ok(res.fuse.edge.median > 4);
   assert.ok(res.flags.some((f) => f.code === "vertical_mismatch"));
+  // the bias is proposed (with its spread), not applied
+  const pr = res.fuse.base_dz_proposed;
+  assert.ok(Math.abs(pr.value - res.fuse.edge.median) < 1e-3 && pr.n > 100 && pr.applied === false && res.fuse.base_dz === 0);
+  assert.ok(pr.sigma > 0.5 && pr.spread_ok === false, "a V channel against a flat base: the difference varies along the edge");
+  assert.ok(res.flags.some((f) => f.code === "base_dz_proposed"));
   // the reach sections are inside the fused surface (it grows to cover them); about 3/4 of each line on the plan
   assert.deepEqual(res.sections.map((s) => s.outside), [0, 0, 0]);
   assert.ok(res.sections.every((s) => s.cad_share > 0.6 && s.cad_share < 1));
@@ -191,7 +198,9 @@ test("terrain: fusion with a base — inside the plan the plan, outside the base
   const r2 = await run("terrain", casePath);
   assert.ok(Math.abs(r2.result.fuse.base_dz - res.fuse.edge.median) < 1e-3 && r2.result.fuse.base_dz_mode === "auto");
   assert.ok(Math.abs(sampleGrid(surfaceOf(d, r2.runId), X1 + 40, y, 0) - (95 + r2.result.fuse.base_dz)) < 1e-3);
-  assert.ok(!r2.result.flags.some((f) => f.code === "vertical_mismatch"));
+  assert.equal(r2.result.fuse.base_dz_proposed.applied, true);
+  // one shift cannot fix a difference that varies along the edge: still flagged, for its spread
+  assert.ok(r2.result.flags.some((f) => f.code === "vertical_mismatch" && /varía demasiado/.test(f.message)));
 });
 
 test("terrain: fusion with a project GeoTIFF through the Python worker (rasterio reads the GeoTIFF the op writes)", { skip: noPy }, async () => {
@@ -210,7 +219,7 @@ test("terrain: fusion with a project GeoTIFF through the Python worker (rasterio
   const pyr = spawnSync(pythonPath(), ["-I", "-c", "import sys, rasterio; ds = rasterio.open(sys.argv[1]); print(ds.crs.to_epsg(), ds.count, ds.res[0], float(next(ds.sample([(float(sys.argv[2]), float(sys.argv[3]))]))[0]))", join(d, ".nxh", "runs", r.runId, "surface.tif"), String(XC + 100.5), String(Y + 0.5)], { encoding: "utf8" });
   assert.equal(pyr.status, 0, pyr.stderr);
   const [epsg, bands, res, v] = pyr.stdout.trim().split(/\s+/).map(Number);
-  assert.deepEqual([epsg, bands, res], [32719, 2, 1]);
+  assert.deepEqual([epsg, bands, res], [32719, 3, 1], "z, the plan's weight and the plan's own z");
   assert.ok(Math.abs(v - zAt(XC + 100.5, Y + 0.5)) < 0.002);
 });
 
@@ -270,7 +279,7 @@ test("profiles from the terrain: the sections match the synthetic channel; prove
   const t3 = await run("terrain", c3);
   assert.equal(t3.ok, true);
   assert.equal(t3.result.surface, null);
-  assert.deepEqual(t3.result.flags.map((f) => f.code).sort(), ["cad_xy_swapped", "no_terrain_layers"]);
+  assert.deepEqual(t3.result.flags.map((f) => f.code).sort(), ["cad_xy_swapped_auto", "no_terrain_layers"], "a plan written as (northing, easting) far from the site: swapped because only that order is a UTM");
   const cc3 = JSON.parse(readFileSync(c3, "utf8")); cc3.inputs.profiles = { source: "terrain", terrain: { runId: t3.runId } }; writeFileSync(c3, JSON.stringify(cc3));
   const p3 = await run("profiles", c3);
   assert.equal(p3.ok, false);
@@ -322,7 +331,18 @@ test("nxh map terrain API: upload, inventory and preview, build (a failure resto
   assert.ok(Math.abs(p1.x - p0.x - 10) < 0.01 && Math.abs(p1.y - p0.y + 5) < 0.01);
   assert.equal((await post(base, "/api/terrain/inspect", { file, layers: ["NO-EXISTE"] })).status, 400);
   assert.equal((await post(base, "/api/terrain/inspect", { file: "../fuera.dxf" })).status, 400);
-  assert.equal((await post(base, "/api/terrain/inspect", { file, crs: { epsg: 4326 } })).status, 400);
+  assert.equal((await post(base, "/api/terrain/inspect", { file, crs: { epsg: 2154 } })).status, 400, "an EPSG the op does not read");
+  assert.equal(ins.swap.applied, false);
+  assert.equal((await post(base, "/api/terrain/inspect", { file, swapXY: "sí" })).status, 400);
+  // the plan uploaded as (northing, easting): detected and swapped, or kept as is when the engineer says so
+  r = await post(base, "/api/upload", { files: [{ name: "girado.dxf", base64: Buffer.from(mapDxfXY(synthDxf({ which: ["tin"] }), (x, y) => [y, x])).toString("base64") }] });
+  const sw = await post(base, "/api/terrain/inspect", { file: r.json.file, layers: ["MALLA-TIN"] });
+  assert.equal(sw.json.swap.applied, true);
+  assert.equal(sw.json.swap.from, "auto");
+  assert.ok(Math.abs(toUtm(...sw.json.preview.center, Z19S).x - XC) < 50 && Math.abs(toUtm(...sw.json.preview.center, Z19S).y - (Y0 + Y1) / 2) < 50);
+  const kept = await post(base, "/api/terrain/inspect", { file: r.json.file, layers: ["MALLA-TIN"], swapXY: false });
+  assert.equal(kept.json.swap.applied, false);
+  assert.equal(kept.json.swap.detected, true);
 
   // a build whose run fails (the base survey has no z) leaves the case as it was
   writeFileSync(join(d, "malo.csv"), "x;y\n1;2\n");
@@ -372,6 +392,23 @@ test("nxh map terrain API: upload, inventory and preview, build (a failure resto
   assert.equal(c.inputs.reach.sections[0].source, "manual");
   assert.equal(c.inputs.reach.sections[0].provenance.editedFrom.source, "terrain");
   assert.equal(c.inputs.reach.sections[1].source, "terrain");
+  // splice: the plan into the existing sections (here the plan covers the whole line: nothing kept outside)
+  assert.equal((await post(base, "/api/terrain/cut", { runId: tId, mode: "todo" })).status, 400);
+  r = await post(base, "/api/terrain/cut", { runId: tId, mode: "splice", junction_m: 2, sections: ["S1"] });
+  assert.equal(r.json.ok, true, JSON.stringify(r.json));
+  assert.equal(r.json.mode, "splice");
+  c = JSON.parse(readFileSync(casePath, "utf8"));
+  const s1 = c.inputs.reach.sections[0];
+  assert.equal(s1.source, "terrain");
+  assert.equal(s1.provenance.mode, "splice");
+  assert.equal(s1.provenance.splice.kept.source, "manual");
+  assert.equal(s1.provenance.splice.junction_m, 2);
+  // a base surface upload (LandXML, points or GeoTIFF) into .nxh/inputs
+  assert.equal((await post(base, "/api/terrain/base", { name: "base.exe", base64: "eA==" })).status, 400);
+  r = await post(base, "/api/terrain/base", { name: "base.xyz", base64: Buffer.from("1 2 3\n").toString("base64") });
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.kind, "survey");
+  assert.match(r.json.file, /^\.nxh\/inputs\/[0-9a-f]{12}\/base\.xyz$/);
 });
 
 test("DWG: converted through AutoCAD's console when installed (DXF → DWG → DXF round trip), else a clear message", { skip: acc ? false : "AutoCAD (accoreconsole.exe) not installed" }, async () => {
@@ -410,3 +447,285 @@ test("DWG: converted through AutoCAD's console when installed (DXF → DWG → D
   }
 });
 
+
+// ------------------------------------------------------------------ CAD reader gaps, X/Y order, CRS, splice, bias, bases
+
+function extrasCase(terrain, extra = {}, dxf = extrasDxf()) {
+  const d = tmp();
+  writeFileSync(join(d, "plano.dxf"), dxf);
+  const casePath = writeCase(d, { contract: "hidro/0.1", name: "Plano sintético", structure: { type: "bridge" }, site: SITE, inputs: { terrain, ...extra } });
+  return { d, casePath };
+}
+
+test("CAD plans: LINEs with z as breaklines, blocks with an elevation (attribute or insertion z), polyface meshes, labelled elevation texts", async () => {
+  for (const [t, v] of [["24.35", 24.35], ["24,35", 24.35], ["+24.35 m", 24.35], ["Cota 24.35", 24.35], ["NT=24,35", 24.35], ["z: 24.35", 24.35], ["{\\fArial;101.5}", 101.5]]) assert.equal(parseElevation(t), v, t);
+  for (const t of ["PTO 17", "Puente", "24.35.1", ""]) assert.ok(Number.isNaN(parseElevation(t)), t);
+  const d = tmp();
+  writeFileSync(join(d, "x.dxf"), extrasDxf());
+  const cad = await readCad(join(d, "x.dxf"), { cacheDir: join(d, "cad"), label: "x.dxf" });
+  const by = Object.fromEntries(inventory(cad.parsed).map((l) => [l.name, l]));
+  assert.equal(by.LINEAS.types.line, 1201);
+  assert.deepEqual([by.PTOS.blocks.count, by.PTOS.blocks.withZ, by.PTOS.blocks.from.attribute], [221, 221, 221]);
+  assert.deepEqual(by.PTOS.blocks.tags.sort(), ["COTA", "NUM"]);
+  assert.deepEqual([by.PTZ.blocks.withZ, by.PTZ.blocks.from.insertion], [63, 63]);
+  assert.deepEqual([by.ROTULOS.blocks.withZ, by.ROTULOS.types.block], [0, 2]);
+  assert.deepEqual([by["MALLA-PF"].types["3dface"], by["MALLA-PF"].polyfaceFaces], [96, 96]);
+  assert.equal(by["MALLA-PF"].types.polyline, undefined, "the polyface is no longer read as a polyline through its face records");
+  assert.deepEqual(cad.parsed.entidades.filter((e) => e.capa === "COTAS").map((e) => e.valor), [100.3, 102.8]);
+  const { sugerirCapas } = await importKoi("js/koi/bati/dxf.js");
+  const sug = suggestLayers(cad.parsed, sugerirCapas).layers;
+  for (const l of ["LINEAS", "PTOS", "PTZ", "MALLA-PF"]) assert.ok(sug.includes(l), l);
+  assert.ok(!sug.includes("ROTULOS"));
+  const cnt = layerCounts(cad.parsed, ["LINEAS", "PTOS", "PTZ", "ROTULOS"], false);
+  assert.deepEqual([cnt.lines, cnt.lines_used, cnt.blocks], [1201, 1200, 284]);
+
+  // each source alone rebuilds the V channel (away from the kink)
+  // (isolated points are only checked as the hard nodes they become: koi-flow's Laplace between points 25–50 m
+  // apart is not linear, it leaves bumps of tens of centimetres to a metre between them)
+  for (const L of ["PTOS", "PTZ"]) {
+    const sv = await buildCadSurface(cad.parsed, [L], { method: "contours", cell_m: 1 });
+    const m = sv.demM;
+    for (const [x, y] of [[XC - 50, Y0 + 100], [XC + 50, Y0 + 200], [XC + 150, Y0 + 50]]) {
+      const i = Math.round((y - m.y0) / m.dy) * m.nx + Math.round((x - m.x0) / m.dx);
+      assert.equal(m.mask[i], 2, `${L}: a hard node at (${x}, ${y})`);
+      assert.ok(Math.abs(m.data[i] - zAt(x, y)) < 1e-3, `${L}: ${m.data[i]} vs ${zAt(x, y)}`);
+    }
+  }
+  for (const [layers, method, tol] of [[["LINEAS"], "contours", 0.06], [["MALLA-PF"], "tin", 0.002], [["PTOS"], "contours", 0.3]]) {
+    const { d: dd, casePath } = extrasCase({ cad: { file: "plano.dxf", layers, method, crs: { epsg: 32719 } } });
+    const r = await run("terrain", casePath);
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    assert.equal(r.result.cad.method, method === "tin" ? "tin" : "contours");
+    const g = surfaceOf(dd, r.runId);
+    for (const [x, y] of [[XC - 60, Y0 + 100], [XC + 75, Y0 + 225], [XC + 130, Y0 + 60]]) assert.ok(Math.abs(sampleGrid(g, x, y, 0) - zAt(x, y)) < tol, `${layers}: (${x}, ${y}) ${sampleGrid(g, x, y, 0)} vs ${zAt(x, y)}`);
+    if (layers[0] === "LINEAS") assert.ok(r.result.flags.some((f) => f.code === "cad_lines_ignored" && /^1 línea/.test(f.message)), "the 2D LINE is left out and said");
+    if (layers[0] === "PTOS") assert.ok(r.result.flags.some((f) => f.code === "cad_blocks_used"));
+  }
+  // blocks without a recognised elevation are reported with their attributes; block_z_tag reads another attribute
+  const { casePath: c2 } = extrasCase({ cad: { file: "plano.dxf", layers: ["PTOS", "ROTULOS"], crs: { epsg: 32719 } } });
+  const r2 = await run("terrain", c2);
+  assert.ok(r2.result.flags.some((f) => f.code === "cad_blocks_without_z" && /ROTULOS \(2 de 2; atributos: NUM\)/.test(f.message)), JSON.stringify(r2.result.flags));
+  const tagged = withExtras(cad.raw, cad.extras, { blockZTag: "NUM" });
+  assert.deepEqual([layerCounts(tagged, ["ROTULOS"], false).blocks, layerCounts(tagged, ["PTZ"], false).blocks], [2, 0], "with a named attribute only that attribute gives the elevation");
+  // two isolated points do not make a surface: a clear refusal
+  const { casePath: c3 } = extrasCase({ cad: { file: "plano.dxf", layers: ["ROTULOS"], crs: { epsg: 32719 }, block_z_tag: "NUM", method: "contours" } });
+  const r3 = await run("terrain", c3);
+  assert.equal(r3.ok, false);
+  assert.match(JSON.stringify(r3.error), /coverage_m/);
+  const bad = await run("terrain", writeCase(tmp(), { contract: "hidro/0.1", name: "x", structure: { type: "bridge" }, inputs: { terrain: { cad: { file: "p.dxf", block_z_tag: "<script>", swapXY: "yes" } } } }));
+  assert.equal(bad.ok, false);
+  assert.match(JSON.stringify(bad.error ?? bad.errors), /block_z_tag[\s\S]*swapXY|swapXY[\s\S]*block_z_tag/);
+});
+
+test("X/Y order: a plan written as (northing, easting) is swapped automatically near the site and flagged; the case can force either order", async () => {
+  // detection without a site: only the swapped order is a UTM easting, northing
+  assert.equal(detectSwap([{ x: 6350000, y: 300000 }], null).swap, true);
+  assert.equal(detectSwap([{ x: 300000, y: 6350000 }], null).swap, false);
+  // lat, lon: both orders are valid degrees; the site decides
+  assert.equal(detectSwap([{ x: -33.1, y: -71.6 }], [-71.6, -33.1]).swap, true);
+  assert.equal(detectSwap([{ x: -33.1, y: -71.6 }], null).swap, false);
+  const swapped = mapDxfXY(synthDxf({ which: ["tin"] }), (x, y) => [y, x]);
+  const { d, casePath } = extrasCase({ cad: { file: "plano.dxf", layers: ["MALLA-TIN"], crs: { epsg: 32719 } } }, {}, swapped);
+  const r = await run("terrain", casePath);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(r.result.cad.swap.applied, true);
+  assert.equal(r.result.cad.swap.from, "auto");
+  assert.ok(r.result.flags.some((f) => f.code === "cad_xy_swapped_auto"));
+  assert.equal(r.result.quality, "verify");
+  const g = surfaceOf(d, r.runId);
+  for (const [x, y] of [[XC - 50, Y0 + 100], [XC + 73, Y0 + 222]]) assert.ok(Math.abs(sampleGrid(g, x, y, 0) - zAt(x, y)) < 0.002);
+  // forced: as is (the suspicion stays as a flag), or swapped by the case (no flag)
+  const c = JSON.parse(readFileSync(casePath, "utf8"));
+  c.inputs.terrain.cad.swapXY = false; writeFileSync(casePath, JSON.stringify(c));
+  const r2 = await run("terrain", casePath);
+  assert.equal(r2.result.cad.swap.applied, false);
+  assert.ok(r2.result.flags.some((f) => f.code === "cad_xy_swapped") && !r2.result.flags.some((f) => f.code === "cad_xy_swapped_auto"));
+  c.inputs.terrain.cad.swapXY = true; writeFileSync(casePath, JSON.stringify(c));
+  const r3 = await run("terrain", casePath);
+  assert.equal(r3.result.cad.swap.from, "case");
+  assert.ok(!r3.result.flags.some((f) => /^cad_xy_swapped/.test(f.code)));
+  assert.equal(r3.result.surface.z_sha256, r.result.surface.z_sha256, "the same surface as the automatic swap");
+});
+
+test("CRS: any UTM zone and hemisphere, SIRGAS/PSAD56/SAD69 EPSG codes, and lon/lat plans (detected or given) projected to UTM", async () => {
+  for (const ok of [{ epsg: 31979 }, { epsg: "EPSG:24817" }, { epsg: 29195 }, { epsg: 4674 }, { epsg: 5360 }, { epsg: 32617 }, { geographic: true, datum: "PSAD56" }, { zone: 17, hemisphere: "N", datum: "SAD69" }]) assert.deepEqual(checkCrs(ok), [], JSON.stringify(ok));
+  for (const no of [{ epsg: 2154 }, { geographic: "si" }, { zone: 61 }]) assert.ok(checkCrs(no).length, JSON.stringify(no));
+  const pts = [{ x: XC, y: Y0 }, { x: XC + 100, y: Y0 + 100 }];
+  // the zone and hemisphere that put the plan at the site, also outside 18–19 S
+  const near17 = fromUtm(XC, Y0, { zone: 17, south: true });
+  const c17 = await resolveCrs(null, pts, near17);
+  assert.deepEqual([c17.zone, c17.south, c17.epsg], [17, true, 32717]);
+  const nearN = fromUtm(XC, Y0, { zone: 33, south: false });
+  const cN = await resolveCrs(null, pts, nearN);
+  assert.deepEqual([cN.zone, cN.south, cN.epsg], [33, false, 32633]);
+  const s18 = await resolveCrs({ epsg: 31978 }, pts, null);
+  assert.deepEqual([s18.zone, s18.south, s18.datum], [18, true, "SIRGAS"]);
+  // a lon/lat plan: detected, projected to its UTM zone; the surface matches the channel there
+  const geo = mapDxfXY(synthDxf({ which: ["tin"] }), (x, y) => fromUtm(x, y, Z19S));
+  const { d, casePath } = extrasCase({ cad: { file: "plano.dxf", layers: ["MALLA-TIN"] } }, {}, geo);
+  const r = await run("terrain", casePath);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(r.result.cad.crs.geographic, true);
+  assert.equal(r.result.cad.crs.epsg, 32719);
+  assert.ok(r.result.flags.some((f) => f.code === "crs_detected"));
+  const g = surfaceOf(d, r.runId);
+  for (const [x, y] of [[XC - 50, Y0 + 100], [XC + 73, Y0 + 222]]) assert.ok(Math.abs(sampleGrid(g, x, y, 0) - zAt(x, y)) < 0.01, `(${x}, ${y}) ${sampleGrid(g, x, y, 0)} vs ${zAt(x, y)}`);
+  assert.ok(Math.abs(r.result.cad.area_m2 - (X1 - X0) * (Y1 - Y0)) / ((X1 - X0) * (Y1 - Y0)) < 0.03);
+  // given as EPSG:4326, the same; as PSAD56 lon/lat, shifted by koi-flow's Helmert (hundreds of metres) and flagged
+  const c = JSON.parse(readFileSync(casePath, "utf8"));
+  c.inputs.terrain.cad.crs = { epsg: 4326 }; writeFileSync(casePath, JSON.stringify(c));
+  const r2 = await run("terrain", casePath);
+  assert.equal(r2.result.surface.z_sha256, r.result.surface.z_sha256);
+  c.inputs.terrain.cad.crs = { geographic: true, datum: "PSAD56" }; writeFileSync(casePath, JSON.stringify(c));
+  const r3 = await run("terrain", casePath);
+  assert.equal(r3.result.cad.crs.datum, "PSAD56_CL_S");
+  assert.ok(r3.result.flags.some((f) => f.code === "datum_shift_approx"));
+  assert.ok(Math.abs(r3.result.surface.bounds[1] - r.result.surface.bounds[1]) > 100);
+});
+
+test("splice: the plan's channel replaces the existing section only inside its footprint; the floodplains stay; steps reported; a transition blends", async () => {
+  // unit: a 20 m plan stretch in a 100 m section
+  const sec = { id: "A", source: "survey", provenance: { file: "lev.csv", sha256: "ab" }, pts: Array.from({ length: 11 }, (_, i) => ({ s: i * 10, z: 10 })) };
+  const samples = Array.from({ length: 101 }, (_, k) => ({ s: k, zc: k >= 40 && k <= 60 ? 5 : null }));
+  const sp = spliceSection(sec, samples, { junction: 0, step: 1 });
+  assert.deepEqual(sp.info.cad, [[40, 60]]);
+  assert.deepEqual(sp.info.steps.map((q) => [q.side, q.s, q.dz]), [["left", 40, -5], ["right", 60, -5]]);
+  assert.deepEqual(sp.pts.filter((q) => q.s < 40 || q.s > 60), sec.pts.filter((q) => q.s < 40 || q.s > 60));
+  assert.ok(sp.pts.filter((q) => q.s >= 40 && q.s <= 60).every((q) => q.z === 5) && sp.pts.filter((q) => q.s >= 40 && q.s <= 60).length === 21);
+  assert.deepEqual(sp.info.kept, { source: "survey", file: "lev.csv", sha256: "ab" });
+  const sj = spliceSection(sec, samples, { junction: 10, step: 1 });
+  assert.equal(sj.pts.find((q) => q.s === 45).z, 7.5);
+  assert.equal(sj.pts.find((q) => q.s === 40).z, 10, "at the edge: the existing section");
+  assert.equal(sj.pts.find((q) => q.s === 50).z, 5);
+  assert.equal(spliceSection({ ...sec, pts: undefined }, samples, { junction: 0, step: 1 }).fallback, "no_existing");
+  assert.equal(spliceSection({ ...sec, provenance: { stale: true } }, samples, { junction: 0, step: 1 }).fallback, "stale_existing");
+
+  // the op: 500 m sections over a 400 m plan; existing floodplains z = 90 + 0.01 s; a flat base 95 with a 20 m feather
+  const rows = ["x;y;z"];
+  for (let x = X0 - 300; x <= X1 + 300; x += 20) for (let y = Y0 - 200; y <= Y1 + 200; y += 20) rows.push(`${x};${y};95`);
+  const exist = (s) => +(90 + 0.01 * s).toFixed(3);
+  const reach = structuredClone(WIDE);
+  for (const s of reach.sections) { s.pts = Array.from({ length: 51 }, (_, i) => ({ s: i * 10, z: exist(i * 10) })); s.source = "survey"; s.provenance = { file: "lev.csv", sha256: "cd" }; s.banks = [40, 460]; }
+  delete reach.sections[2].pts; delete reach.sections[2].source; delete reach.sections[2].provenance; delete reach.sections[2].banks;
+  const { d, casePath } = planCase({ cad: { file: "plano.dxf", layers: ["MALLA-TIN"], crs: { epsg: 32719 } }, fuse: { base: "survey", survey: { file: "base.csv", crs: "EPSG:32719" }, feather_m: 20 } }, { reach });
+  writeFileSync(join(d, "base.csv"), rows.join("\n"));
+  const t = await run("terrain", casePath);
+  assert.equal(t.ok, true, JSON.stringify(t.error));
+  const c = JSON.parse(readFileSync(casePath, "utf8"));
+  const cut = async (terrain) => { c.inputs.profiles = { source: "terrain", terrain: { runId: t.runId, ...terrain } }; writeFileSync(casePath, JSON.stringify(c)); const p = await run("profiles", casePath); assert.equal(p.ok, true, JSON.stringify(p.error)); return p; };
+  const surfaceMode = await cut({});
+  const p = await cut({ mode: "splice" });
+  assert.equal(p.result.terrain.mode, "splice");
+  const yOf = { S1: Y1 - 50, S2: Y1 - 150, S3: Y0 + 50 };
+  const zIn = (id, s) => zAt(XC + 250 - s, yOf[id]); // s from the east end (x = XC + 250)
+  for (const id of ["S1", "S2"]) {
+    const x = p.result.sections.find((q) => q.id === id), xs = surfaceMode.result.sections.find((q) => q.id === id);
+    assert.ok(Math.abs(x.splice.cad[0][0] - 50) < 2 && Math.abs(x.splice.cad[0][1] - 450) < 2, JSON.stringify(x.splice.cad));
+    // outside the plan: the existing points, untouched
+    for (const q of x.pts.filter((q) => q.s < 45 || q.s > 455)) assert.equal(q.z, exist(q.s), `${id} s=${q.s}`);
+    // inside, even in the 20 m feather band: the plan itself (the surface mode blends there with the base)
+    const at = (pts, s) => pts.reduce((b, q) => (Math.abs(q.s - s) < Math.abs(b.s - s) ? q : b));
+    for (const s of [56, 150, 300, 444]) assert.ok(Math.abs(at(x.pts, s).z - zIn(id, at(x.pts, s).s)) < 0.01, `${id} s=${s}`);
+    assert.ok(Math.abs(at(xs.pts, 56).z - zIn(id, at(xs.pts, 56).s)) > 1, "surface mode: blended with the base in the feather band");
+    // the junction steps: plan − existing at both edges (≈ +20 m here)
+    assert.equal(x.splice.steps.length, 2);
+    for (const q of x.splice.steps) assert.ok(Math.abs(q.dz - (zIn(id, q.s) - exist(q.s))) < 0.05, JSON.stringify(q));
+    assert.ok(x.cad_share > 0.7 && x.cad_share < 1);
+  }
+  assert.ok(p.result.flags.some((f) => f.code === "splice_step"));
+  assert.ok(p.result.flags.some((f) => f.code === "splice_no_existing" && /S3/.test(f.message)), "S3 has no points: cut whole from the surface");
+  assert.ok(p.result.sections.find((q) => q.id === "S3").pts.length > 100);
+  // a transition: at the plan's edge the existing section, 10 m in the plan
+  const pj = await cut({ mode: "splice", junction_m: 10 });
+  const xj = pj.result.sections.find((q) => q.id === "S2");
+  const e0 = xj.splice.cad[0][0];
+  const edge = xj.pts.find((q) => Math.abs(q.s - e0) < 1e-6);
+  assert.ok(Math.abs(edge.z - exist(e0)) < 0.05, JSON.stringify(edge));
+  const deep = xj.pts.find((q) => q.s > e0 + 12);
+  assert.ok(Math.abs(deep.z - zIn("S2", deep.s)) < 0.01);
+  // applied: provenance says splice and what was kept; banks and n stay; a hand edit keeps it under editedFrom
+  const ap = applyProfiles(c, { runId: p.runId, result: p.result });
+  withSpliceProvenance(ap.caseData, p.result);
+  const s2 = ap.caseData.inputs.reach.sections[1];
+  assert.equal(s2.source, "terrain");
+  assert.equal(s2.provenance.mode, "splice");
+  assert.deepEqual(s2.provenance.splice.kept, { source: "survey", file: "lev.csv", sha256: "cd" });
+  assert.equal(s2.provenance.base, "sección existente (survey)");
+  assert.deepEqual(s2.banks, [40, 460]);
+  const edited = structuredClone(ap.caseData.inputs.reach);
+  edited.sections[1].pts[0].z += 0.5;
+  const merged = mergeReach(ap.caseData.inputs.reach, edited);
+  assert.equal(merged.sections[1].source, "manual");
+  assert.equal(merged.sections[1].provenance.editedFrom.mode, "splice");
+  // bad inputs
+  c.inputs.profiles = { source: "terrain", terrain: { runId: t.runId, mode: "mezcla", junction_m: -1 } }; writeFileSync(casePath, JSON.stringify(c));
+  const pb = await run("profiles", casePath);
+  assert.equal(pb.ok, false);
+});
+
+test("vertical bias: the median plan − base in the overlap ring is proposed with its spread, applied only when the case says so", async () => {
+  assert.deepEqual([robustStats([1, 2, 3, 4, 100]).median, robustStats([1, 2, 3, 4, 100]).mad], [3, 1]);
+  assert.equal(robustStats([]).median, null);
+  // a base 2 m below the channel everywhere, as an XYZ file without header (x y z, spaces)
+  const rows = [];
+  for (let x = X0 - 300; x <= X1 + 300; x += 10) for (let y = Y0 - 200; y <= Y1 + 200; y += 10) rows.push(`${x} ${y} ${(zAt(x, y) - 2).toFixed(4)}`);
+  const { d, casePath } = planCase({ cad: { file: "plano.dxf", layers: ["MALLA-TIN"], crs: { epsg: 32719 } }, fuse: { base: "survey", survey: { file: "base.xyz", crs: "EPSG:32719" }, feather_m: 10 } });
+  writeFileSync(join(d, "base.xyz"), rows.join("\n"));
+  const r = await run("terrain", casePath);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const pr = r.result.fuse.base_dz_proposed;
+  assert.ok(Math.abs(pr.value - 2) < 0.05 && pr.sigma < 0.1 && pr.spread_ok && !pr.applied, JSON.stringify(r.result.fuse));
+  assert.equal(r.result.fuse.base_dz, 0);
+  assert.ok(r.result.flags.some((f) => f.code === "base_dz_proposed") && r.result.flags.some((f) => f.code === "vertical_mismatch"));
+  assert.ok(r.result.values.some((v) => v.id === "edge_dz_sigma"));
+  // the engineer takes the proposal: the base meets the plan, no mismatch
+  const c = JSON.parse(readFileSync(casePath, "utf8"));
+  c.inputs.terrain.fuse.base_dz = pr.value; writeFileSync(casePath, JSON.stringify(c));
+  const r2 = await run("terrain", casePath);
+  assert.equal(r2.result.fuse.base_dz_mode, "manual");
+  assert.equal(r2.result.fuse.base_dz_proposed.applied, true);
+  assert.ok(!r2.result.flags.some((f) => f.code === "vertical_mismatch" || f.code === "base_dz_proposed"));
+  const y = Y0 + 150;
+  const zOut = sampleGrid(surfaceOf(d, r2.runId), X1 + 20, y, 0);
+  assert.ok(Math.abs(zOut - zAt(X1 + 20, y)) < 0.06, `${zOut} vs ${zAt(X1 + 20, y)}, base_dz ${r2.result.fuse.base_dz}`);
+});
+
+/** A LandXML TIN of the plane z = 95 + 0.01 (x − X0) on 100 m squares, in UTM 19S. */
+function landXml({ feet = false, extra = false } = {}) {
+  const k = feet ? 0.3048 : 1;
+  const P = [], F = [];
+  const xs = [], ys = [];
+  for (let x = X0 - 300; x <= X1 + 300; x += 100) xs.push(x);
+  for (let y = Y0 - 200; y <= Y1 + 200; y += 100) ys.push(y);
+  for (let j = 0; j < ys.length; j++) for (let i = 0; i < xs.length; i++) P.push(`<P id="${j * xs.length + i + 1}">${(ys[j] / k).toFixed(4)} ${(xs[i] / k).toFixed(4)} ${((95 + 0.01 * (xs[i] - X0)) / k).toFixed(4)}</P>`);
+  for (let j = 0; j < ys.length - 1; j++) for (let i = 0; i < xs.length - 1; i++) { const a = j * xs.length + i + 1, b = a + 1, c = a + xs.length + 1, dd = a + xs.length; F.push(`<F>${a} ${b} ${c}</F>`, `<F>${a} ${c} ${dd}</F>`); }
+  F.push(`<F i="1">1 2 3</F>`);
+  const small = extra ? `<Surface name="borde"><Definition surfType="TIN"><Pnts><P id="1">${Y0} ${X0} 1</P><P id="2">${Y0} ${X0 + 1} 1</P><P id="3">${Y0 + 1} ${X0} 1</P></Pnts><Faces><F>1 2 3</F></Faces></Definition></Surface>` : "";
+  return `<?xml version="1.0"?>\n<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" version="1.2"><Units>${feet ? '<Imperial linearUnit="foot"/>' : '<Metric linearUnit="meter"/>'}</Units><CoordinateSystem epsgCode="32719"/><Surfaces>${small}<Surface name="terreno"><Definition surfType="TIN"><Pnts>${P.join("")}</Pnts><Faces>${F.join("")}</Faces></Definition></Surface></Surfaces></LandXML>`;
+}
+
+test("bases: a LandXML TIN (its triangles, its CRS, feet converted) and the project's points as the floodplains", async () => {
+  const lx = readLandXml(landXml({ feet: true, extra: true }));
+  assert.equal(lx.name, "terreno", "the surface with most triangles");
+  assert.equal(lx.surfaces.length, 2);
+  assert.equal(lx.epsg, 32719);
+  assert.equal(lx.invisible, 1);
+  assert.ok(Math.abs(lx.vertices[0].x - (X0 - 300)) < 1e-3 && Math.abs(lx.vertices[0].y - (Y0 - 200)) < 1e-3 && Math.abs(lx.vertices[0].z - 92) < 1e-3, "northing, easting, elevation; feet to metres");
+  assert.throws(() => readLandXml("<xml/>"), /LandXML/);
+  assert.throws(() => readLandXml(landXml(), { surface: "nada" }), /no tiene la superficie/);
+  const { d, casePath } = planCase({ cad: { file: "plano.dxf", layers: ["MALLA-TIN"], crs: { epsg: 32719 } }, fuse: { base: "survey", survey: { file: "base.xml" }, feather_m: 10 } }, { reach: WIDE });
+  writeFileSync(join(d, "base.xml"), landXml({ extra: true }));
+  const r = await run("terrain", casePath);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const sv = r.result.fuse.survey;
+  assert.deepEqual([sv.format, sv.surface, sv.method, sv.crs], ["LandXML", "terreno", "tin", "EPSG:32719"]);
+  assert.ok(r.result.flags.some((f) => f.code === "survey_surface_chosen"));
+  const g = surfaceOf(d, r.runId);
+  for (const [x, y] of [[X1 + 40, Y0 + 150], [X0 - 45, Y0 + 20]]) assert.ok(Math.abs(sampleGrid(g, x, y, 0) - (95 + 0.01 * (x - X0))) < 2e-3, `(${x}, ${y}) ${sampleGrid(g, x, y, 0)}`);
+  assert.ok(Math.abs(sampleGrid(g, XC + 100, Y0 + 150, 0) - zAt(XC + 100, Y0 + 150)) < 0.002, "inside: the plan");
+  // without a CRS in the file nor in the case: refused
+  writeFileSync(join(d, "base.xml"), landXml().replace('<CoordinateSystem epsgCode="32719"/>', ""));
+  const r2 = await run("terrain", casePath);
+  assert.equal(r2.ok, false);
+  assert.match(JSON.stringify(r2.error), /CoordinateSystem/);
+});

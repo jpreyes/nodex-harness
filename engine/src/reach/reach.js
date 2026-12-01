@@ -194,6 +194,9 @@ export function applyProfiles(caseData, run) {
       : src === "survey"
       ? { runId: run.runId, file: res.survey.file, sha256: res.survey.sha256, crs: res.survey.crs, buffer_m: res.survey.buffer_m, points: p.n_points, max_gap_m: p.max_gap_m }
       : { runId: run.runId, dem: res.dem.name, ...(res.dem.file ? { file: res.dem.file } : {}), cell_m: res.dem.cell_m, crs: res.dem.crs, sha256: res.dem.sha256, layoutOnly: res.layoutOnly };
+    // splice mode: record which part came from the plan and the step at each junction (same as the viewer)
+    if (src === "terrain" && res.terrain?.mode === "splice" && p.splice)
+      Object.assign(s.provenance, { mode: "splice", splice: { kept: p.splice.kept, cad: p.splice.cad, steps: (p.splice.steps ?? []).map((q) => ({ side: q.side, s: q.s, dz: q.dz })), junction_m: p.splice.junction_m } });
     if (s.banks && !(s.banks[0] >= p.pts[0].s && s.banks[1] <= p.pts[p.pts.length - 1].s)) delete s.banks;
     applied.push(p.id);
   }
