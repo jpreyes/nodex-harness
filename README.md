@@ -40,6 +40,7 @@ npm test
 node cli/nxh.js capabilities
 node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
 node cli/nxh.js run watershed examples/puente-pupio.hidro.json
+node cli/nxh.js map examples/puente-pupio.hidro.json            # red del DEM, cuenca y exutorio en el navegador
 node cli/nxh.js run return_period examples/puente-pupio.hidro.json
 node cli/nxh.js run rainfall examples/puente-pupio.hidro.json
 node cli/nxh.js run stations examples/puente-pupio.hidro.json
@@ -56,6 +57,8 @@ El puente se verifica con `bridge`: eje hidráulico 1D por paso estándar entre 
 La memoria hidráulica sale con `report`: lee las corridas adoptadas en el caso (`adopted.watershed`, `adopted.design_flow` y `adopted.culvert` o `adopted.bridge`, cada una con su justificación), comprueba que formen una cadena y que el caso no haya cambiado después de correrlas, y escribe `memoria.docx` en la corrida sin recalcular nada. Si la cadena no calza, la memoria sale marcada como BORRADOR con lo que hay que rehacer.
 
 La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
+
+Los cauces del DEM no siempre calzan con el río real, y el exutorio de la cuenca tiene que estar sobre una línea de flujo del DEM. Cada corrida de cuenca deja la red D8 del DEM en `streams.geojson`, y `nxh map <caso>` la muestra sobre la imagen satelital junto con la cuenca, el cauce principal y el exutorio. El ingeniero hace clic sobre una línea de flujo del DEM, ve su área aportante y fija ahí el exutorio: el visor escribe `inputs.watershed.outlet` con la ventana de ruteo de esa red (`window_km`, `window_center`), así que la nueva corrida usa la misma red D8, sin snap. Si el punto no está sobre un cauce, la corrida falla y el caso queda como estaba. Desde el mismo visor se adopta la cuenca con su justificación. El servidor escucha solo en 127.0.0.1 y no escribe nada fuera del caso y de sus corridas.
 
 `return_period` lee la Tabla 3.702.2.B según el tipo de obra y la categoría de ruta. `rainfall` entrega la lluvia de diseño y la curva IDF con las tablas de 3.702.4 del MC-V3 2019 (36 estaciones pluviográficas, coeficientes de duración y de frecuencia, Bell bajo 1 h), o desde una serie diaria de una estación pluviométrica, por año hidrológico y con filtro de completitud. Las tablas están en `engine/data/mc-v3-2019.json`, extraídas del PDF del Manual con `scripts/extract-mc-tables.py`. La edición 2025 del Manual todavía no está revisada.
 
@@ -75,7 +78,7 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 
 ## Estado
 
-Harness hidráulico, contrato v0.11.1: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `nxh import hecras` (geometría y flujo permanente → `inputs.bridge` del caso).
+Harness hidráulico, contrato v0.12.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `nxh import hecras` (geometría y flujo permanente → `inputs.bridge` del caso).
 
 ## Licencia
 

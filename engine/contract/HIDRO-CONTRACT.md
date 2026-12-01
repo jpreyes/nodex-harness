@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.11.1** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.12.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -29,11 +29,13 @@ nxh run <op> <caso.hidro.json> [--store <dir>] --json
   - `nxh query <runId> <valueId> --json`: lee un valor de una corrida guardada sin volver a correr.
   - `nxh import hecras <geometría.gNN> [--flow <flujo.fNN>] [--bridge <RS>] [--profile <perfil>] [--river <río>] [--reach <tramo>] [--out <caso.hidro.json>] --json`: arma `inputs.bridge` desde un modelo HEC-RAS en texto (§4.8). Con `--out` escribe el caso; si ya existe, reemplaza solo `inputs.bridge` y conserva el resto (y el lecho, los estribos y la forma de las pilas que el ingeniero haya completado). Sin `--out` entrega el caso. No es una corrida: no registra nada. Responde `notes` (lo que el modelo tiene y el caso no representa) y `todo` (lo que falta completar). Código 2 si un archivo falta o el puente no está en el modelo.
 
+  - `nxh map <caso.hidro.json> [--port <n>] [--no-open]`: visor local de las corridas `watershed` del caso (§4.1): la red D8 del DEM (`streams.geojson`), la cuenca, el cauce principal, el punto, los candidatos y el exutorio sobre imagen satelital (Esri World Imagery) u OpenStreetMap. Es un servidor http sin dependencias que escucha solo en `127.0.0.1` (puerto 8765 por defecto) y rechaza las peticiones cuyo `Host` no sea `127.0.0.1` o `localhost`. El ingeniero hace clic sobre una línea de flujo del DEM, fija ahí el exutorio (escribe `inputs.watershed.outlet` con la ventana de la red y corre `watershed`; si la corrida falla, el caso vuelve a como estaba) y adopta una corrida con su justificación (`adopted.watershed`). No escribe nada fuera del caso y de su almacén de corridas. API: `GET /api/state[?run=<runId>]`, `POST /api/outlet { lon, lat, window_km, window_center }`, `POST /api/adopt { runId, justification }` (JSON, solo desde la misma página).
+
 El servidor MCP (`mcp/server.js`) expone las mismas órdenes como tools. No agrega lógica propia.
 
 ## 2. El caso (`*.hidro.json`)
 
-El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica.
+El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica. Solo dos órdenes de la CLI lo escriben, y por una acción explícita del ingeniero: `nxh import hecras --out` (§1) y `nxh map` (al fijar el exutorio o adoptar la cuenca).
 
 ```json
 {
@@ -64,7 +66,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.11.1",
+  "contractVersion": "0.12.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -86,7 +88,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | Op | Desde | Entradas (`inputs.<op>`) | Qué entrega |
 |---|---|---|---|
 | `normal_depth` | 0.1.0 | `section`: `[{s, z}]` en m, ordenada por `s`; `Q` (m³/s); `n` (Manning); `slope` (m/m) | Nivel y profundidad normal, área, perímetro mojado, ancho superficial, radio hidráulico, velocidad, Froude y régimen. Flujo uniforme, sección única |
-| `watershed` | 0.2.0 | Ver §4.1 | Cuenca aportante en un punto: polígono, cauce principal y morfometría sobre el raster, con los cauces candidatos del snap y las alertas de calidad |
+| `watershed` | 0.2.0 | Ver §4.1 | Cuenca aportante en un punto: polígono, cauce principal y morfometría sobre el raster, con los cauces candidatos del snap, la red D8 del DEM y las alertas de calidad |
 | `return_period` | 0.3.0 | Ver §4.2 | Períodos de retorno de diseño y de verificación según la Tabla 3.702.2.B, con la vida útil, el riesgo de falla y la revancha |
 | `rainfall` | 0.3.0 | Ver §4.3 | Lluvia de diseño y curva IDF para los T de la obra: P24, P de 1 h y la tabla de intensidades de 5 min a 24 h |
 | `stations` | 0.4.0 | Ver §4.4 | Estaciones pluviométricas y fluviométricas DGA más cercanas al sitio, con distancia, período y años de registro |
@@ -111,7 +113,8 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 
 | Campo | Por defecto | Significado |
 |---|---|---|
-| `outlet` | `site` del caso | Punto donde va la obra (WGS84) |
+| `outlet` | `site` del caso | Punto donde va la obra (WGS84). Con `window_km` es un **exutorio fijado** sobre la red del DEM (abajo) |
+| `outlet.window_km`, `outlet.window_center` | — / `site` | Exutorio fijado: lado (km) y centro (WGS84) de la ventana de ruteo de la red en que el ingeniero eligió el punto; son `network.window_km` y `network.window_center` de esa corrida |
 | `snap.radius_m` | 60 | Radio de búsqueda del cauce. Con `0` se usa la celda del punto, sin snap |
 | `snap.minArea_km2` | 0,01 | Área aportante mínima para considerar una celda como cauce |
 | `snap.pick` | `"largest"` | `"largest"`: el cauce de mayor área dentro del radio. `"nearest"`: el cauce más cercano al punto. Un número: el índice de `outlet.candidates` de una corrida anterior |
@@ -121,6 +124,10 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 
 **Método.** El DEM se reproyecta a UTM (huso según la longitud del punto). Se rellenan pozos y depresiones, se resuelven las zonas planas y se calcula la dirección de flujo D8 y la acumulación (pysheds). La cuenca son las celdas que drenan a la celda del exutorio.
 
+**Red del DEM.** Cada corrida entrega la red D8 de la ventana de ruteo final en `streams.geojson`: las celdas con área aportante igual o mayor que un umbral, unidas por sus centros desde cada cabecera o confluencia hasta la confluencia siguiente (que queda como último vértice) o hasta donde el cauce sale de la zona dibujada. La zona es el rectángulo de la cuenca (en modo `boundary`, la cuenca del DEM y el polígono) más un margen de 1 km o del 15 % de su extensión, y al menos 2,5 km alrededor del punto y del exutorio, dentro de la ventana. El umbral parte en 0,02 km² y se duplica hasta que la red tiene 20.000 celdas o menos. Como la red depende de la ventana (el relleno de depresiones cambia con ella, `window_unstable`), el resultado registra la ventana con que se dibujó.
+
+**Exutorio fijado.** Los cauces del DEM no siempre calzan con el río real, y el exutorio de la cuenca debe estar sobre una línea de flujo del DEM. Con `outlet: { lon, lat, window_km, window_center }` el ingeniero fija el exutorio en un vértice de `streams.geojson` (en `nxh map`, con un clic): no hay snap (radio 0) y el ruteo usa exactamente esa ventana (mismo centro, lado y huso UTM, sin ampliarla), así que el DEM, el relleno y la red D8 son los mismos que vio. La corrida comprueba que el punto cae en una celda de cauce de esa ventana (área aportante de al menos `snap.minArea_km2`, 0,01 km² por defecto; los vértices de la red la cumplen) y si no falla con un error de entrada. Si la cuenca del punto fijado toca el borde de la ventana, también falla: hay que correr la cuenca sin fijar el exutorio con una ventana mayor (`window.initial_km`) y fijar el punto sobre esa red. Es la decisión explícita del ingeniero, así que no levanta `snap_ambiguous`; `window_unstable` no aplica porque la ventana no se amplía. `site` sigue siendo la ubicación y la etiqueta de la obra. En modo `boundary` la ventana la fija el polígono y `window_km` se ignora.
+
 **Snap.** Se buscan las celdas de cauce dentro del radio y se agrupan por cauce: dos celdas son del mismo cauce si una drena a la otra dentro del radio sin una confluencia que más que duplique el área. Cada grupo es un candidato, ordenado de mayor a menor área; su exutorio es la celda de ese cauce más cercana al punto. Si el cauce elegido no es el más cercano al punto y el caso no fija `pick` con un número ni usa `radius_m: 0`, la cuenca queda **por verificar**: es el caso de un clic sobre un estero que salta al río (un mismo clic puede dar 1 km² o 100 km²).
 
 **Valores** (`values[].id`): `area` (km², conteo de celdas; en modo `boundary`, área del polígono), `perimeter` (km, contorno simplificado con tolerancia de una celda), `compactness` (Kc de Gravelius), `z_outlet`, `z_min`, `z_max`, `z_mean` (m), `slope_mean` (m/m, promedio de la pendiente por celda), `depression_share` (fracción de la cuenca en depresiones rellenadas), `channel_length` (km, recorrido de flujo más largo hasta la divisoria), `channel_drop` (m), `channel_slope` (m/m, desnivel / longitud), `channel_slope_ts` (m/m, Taylor–Schwarz en 10 tramos sobre el perfil sin los tramos a cota constante de 300 m o más: el DEM aplana embalses, tranques y lagos, y el relleno deja planas las depresiones; un tramo plano entero hace colapsar la fórmula), `channel_flat_length` (km) y `channel_slope_ts_all` (m/m, con los tramos planos, como referencia) cuando hay tramos planos, `centroid_channel_length` (km, distancia por el cauce desde el exutorio hasta el punto más cercano al centroide), `hypsometric_integral` ((cota media − mínima) / (máxima − mínima), DEM sin condicionar), `outlet_lon`, `outlet_lat`, `snap_distance` (m), `centroid_lon`, `centroid_lat`.
@@ -128,14 +135,17 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 **Además del contrato de §5,** `result` lleva:
 - `quality`: `"ok"` o `"verify"`. Con `"verify"`, la cuenca no debe alimentar el caudal de diseño sin que el ingeniero la confirme en `adopted`.
 - `flags`: `[{ code, message }]`. Códigos: `snap_ambiguous`, `small_basin_dem` (menos de 2 km² con un DEM de 25 m o más), `tiny_basin` (menos de 0,1 km²), `flat_divide` (pendiente media bajo 3 % o más del 5 % de la cuenca en depresiones rellenadas), `nodata_in_basin`, `channel_flat_reach` (los tramos a cota constante suman el 10 % o más del cauce principal: probable embalse, tranque o lago, que además lamina la crecida), `boundary_mismatch` (modo `boundary`: IoU bajo 0,7 o diferencia de área sobre 15 % contra la cuenca del DEM), `window_unstable` (la cuenca en el punto quedó bajo el 95 % de la que, cortada por el borde, dio la ventana anterior: al ampliar la ventana el relleno de depresiones cambió el ruteo y el cauce ya no pasa por el punto; pasa con DEM de superficie en terreno plano, con bosque o terraplenes).
-- `outlet`: el punto pedido, el exutorio adoptado, `pick` y `candidates` (`index`, `lon`, `lat`, `area_km2`, `distance_m`).
+- `outlet`: el punto pedido, el exutorio adoptado, `pick` (`"pinned"` con exutorio fijado), `pinned` y `candidates` (`index`, `lon`, `lat`, `area_km2`, `distance_m`).
+- `network`: la red de `streams.geojson`: `threshold_km2` (umbral usado), `cells` (celdas de cauce), `segments`, `vertices`, `window_km` y `window_center` (la ventana de ruteo; con ellos se fija el exutorio), `window_from` (`outlet`, `pin` o `boundary`), `cell_m`, `crs`, `bbox` (zona dibujada, WGS84), `start_km2` y `max_vertices`.
 - `hypsometry`: curva hipsométrica en 51 cotas equiespaciadas de `z_min` a `z_max` (DEM sin condicionar), en columnas: `z_m`, `area_below_km2` (área de la cuenca bajo la cota; la última es `area`) y, para la parte de la cuenca bajo cada cota (la cuenca pluvial si la línea de nieves estuviera ahí), `channel_length_km` (recorrido de flujo D8 más largo que parte bajo la cota), `centroid_channel_length_km` (por ese cauce, hasta el punto más cercano a su centroide), `channel_drop_m` (desnivel de ese cauce sobre el DEM condicionado), `slope_mean` (m/m, por celda) y `z_mean_m`. En la última cota coinciden con los valores de la cuenca. La lee `design_flow` para el área pluvial y la morfometría de la cuenca pluvial (DGA 1995 §2.1–2.2, §4.6).
 - `dem`: fuente, resolución, CRS, ventana, teselas, SHA-256 del raster usado, ampliaciones y atribución.
 - `comparison` (modo `boundary`): área de la cuenca del DEM e IoU contra el polígono.
 
-**Archivo de resultado:** `basin.geojson` (WGS84), con la cuenca para presentar, el contorno exacto del raster, el cauce principal, el punto pedido, el exutorio y los candidatos.
+**Archivos de resultado** (WGS84, cada uno con su hash en el manifiesto):
+- `basin.geojson` (rol `basin`): la cuenca para presentar, el contorno exacto del raster, el cauce principal, el punto pedido, el exutorio y los candidatos.
+- `streams.geojson` (rol `streams`): la red D8 como `LineString` por los centros de celda (coordenadas con 7 decimales), cada tramo con `area_km2` (área aportante en su última celda propia, aguas arriba de la confluencia), `areas` (área aportante en cada vértice, km²) y `to_confluence`; el miembro `network` de la colección repite `result.network`.
 
-**Fallas (código 1):** no hay cauce dentro del radio; la cuenca toca el borde de la ventana máxima o del DEM del proyecto; no se pudo leer el DEM. Los umbrales de las alertas vienen del experimento de 26 cuencas (norte y sur de Chile); no son norma.
+**Fallas (código 1):** no hay cauce dentro del radio; el exutorio fijado no está sobre un cauce o queda fuera de su ventana; la cuenca del exutorio fijado toca el borde de su ventana; la cuenca toca el borde de la ventana máxima o del DEM del proyecto; no se pudo leer el DEM. Los umbrales de las alertas vienen del experimento de 26 cuencas (norte y sur de Chile); no son norma.
 
 **Límite conocido:** una divisoria endorreica o plana que el DEM resuelve con pendiente (el altiplano en Coscaya: GLO-30, MERIT y koi-flow coinciden en ~168 km² y la cuenca oficial tiene 114 km²) no deja señal en el DEM y no levanta alerta. Solo se detecta contrastando con un área conocida (estación DGA o CAMELS-CL) o con cartografía.
 
@@ -441,6 +451,11 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 - Desde aquí koi-flow no se modifica. Una corrección suya se hace en su repo y llega aquí subiendo el commit fijado.
 
 ## 8. Registro de cambios
+
+- **0.12.0** (2026-12-01):
+  - `watershed` entrega la red D8 del DEM de la ventana de ruteo final (`streams.geojson`, rol `streams`, y `result.network` con el umbral adaptativo y la ventana), también en modo `boundary`.
+  - `inputs.watershed.outlet` acepta `window_km` y `window_center`: exutorio fijado por el ingeniero sobre una celda de cauce de la red, ruteado con la misma ventana, sin snap y sin `snap_ambiguous`; falla si el punto no está sobre un cauce. Campo opcional: los casos anteriores no cambian.
+  - CLI `nxh map` (§1): visor local de la red del DEM y la cuenca para fijar el exutorio con un clic y adoptar la cuenca.
 
 - **0.11.1** (2026-12-01):
   - `design_flow`: un Tc de más de 24 h ya no hace fallar la op: los métodos que leen la IDF en Tc quedan fuera de alcance (`tc_beyond_idf`) y una estación fluviométrica gobierna igual (antes una cuenca grande y plana con estación en el sitio quedaba sin caudal). `daily_from_p24` solo cuando se calculó Verni-King o DGA-AC (`dga.zone` puede estar solo por el α de la estación).
