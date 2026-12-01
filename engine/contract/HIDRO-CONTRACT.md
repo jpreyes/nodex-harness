@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.2.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.3.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.2.0",
+  "contractVersion": "0.3.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -86,8 +86,10 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 |---|---|---|---|
 | `normal_depth` | 0.1.0 | `section`: `[{s, z}]` en m, ordenada por `s`; `Q` (m³/s); `n` (Manning); `slope` (m/m) | Nivel y profundidad normal, área, perímetro mojado, ancho superficial, radio hidráulico, velocidad, Froude y régimen. Flujo uniforme, sección única |
 | `watershed` | 0.2.0 | Ver §4.1 | Cuenca aportante en un punto: polígono, cauce principal y morfometría sobre el raster, con los cauces candidatos del snap y las alertas de calidad |
+| `return_period` | 0.3.0 | Ver §4.2 | Períodos de retorno de diseño y de verificación según la Tabla 3.702.2.B, con la vida útil, el riesgo de falla y la revancha |
+| `rainfall` | 0.3.0 | Ver §4.3 | Lluvia de diseño y curva IDF para los T de la obra: P24, P de 1 h y la tabla de intensidades de 5 min a 24 h |
 
-Ops planificadas, todavía fuera del contrato: `rainfall` (T, IDF y estaciones), `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
+Ops planificadas, todavía fuera del contrato: `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
 
 ### 4.1 `watershed`
 
@@ -130,6 +132,54 @@ Ops planificadas, todavía fuera del contrato: `rainfall` (T, IDF y estaciones),
 
 **Límite conocido:** una divisoria endorreica o plana que el DEM resuelve con pendiente (el altiplano en Coscaya: GLO-30, MERIT y koi-flow coinciden en ~168 km² y la cuenca oficial tiene 114 km²) no deja señal en el DEM y no levanta alerta. Solo se detecta contrastando con un área conocida (estación DGA o CAMELS-CL) o con cartografía.
 
+### 4.2 `return_period`
+
+Lee `structure.type` y `structure.roadCategory` del caso (`primary` = Carreteras: autopistas, autorrutas y primarios; `collector` = Caminos: colectores, locales y de desarrollo).
+
+```json
+"return_period": { "culvertClass": "small" }
+```
+
+- `culvertClass` (solo alcantarillas): `"large"` si la sección útil supera 1,75 m², el terraplén tiene 10 m o más, o es una estructura enterrada; `"small"` en los demás casos. Si falta, la op falla y lo pide: la clase cambia T.
+- `channel` no está en la tabla: la op falla y pide fijar T directamente en `inputs.rainfall.T`.
+
+**Valores:** `T_design`, `T_verification` (años; las defensas de riberas no tienen T de verificación), `life_years` (vida útil supuesta), `risk_design` y `risk_verification` (%, de la misma tabla) y, en puentes y defensas, `freeboard_design` (1,0 m) y `freeboard_verification` (0,30 m, solo puentes). Fuente: Tabla 3.702.2.B y sus notas (MC-V3 2019, p. 678–679).
+
+### 4.3 `rainfall`
+
+```json
+"rainfall": {
+  "T": [100, 150],
+  "idfStation": "Quilaco",
+  "p10d_mm": 95.0,
+  "daily": "datos/pp-diaria.csv",
+  "annualMax": { "1990": 81.2, "1991": 64.0 },
+  "minCompleteness": 0.8,
+  "distribution": "gumbel"
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `T` | Períodos de retorno (años). Si falta, se usan los de `return_period` para la estructura del caso |
+| `idfStation` | Estación pluviográfica representativa de las 36 de la Tabla 3.702.402.A. La elige el ingeniero (3.702.402: zona próxima y de clima similar); el motor no la elige por distancia |
+| `p10d_mm` | Lluvia diaria máxima de 10 años de una estación pluviométrica (mm) |
+| `daily` | Serie diaria de una estación pluviométrica (CSV `fecha,valor` en mm; acepta `;` y coma decimal). Se calcula el máximo por **año hidrológico abril–marzo** y se descartan los años con completitud bajo `minCompleteness` (por defecto 0,8). Con los máximos válidos se hace el análisis de frecuencia y se obtiene P10D |
+| `annualMax` | Máximos anuales ya calculados `{año: mm}`. La completitud no se puede verificar y la lluvia queda por verificar |
+| `distribution` | Distribución para P10D: `normal`, `lognormal`, `pearson3`, `logpearson3`, `gumbel` o `gamma`. Si falta, se toma la de menor χ² entre las aceptadas (sugerencia, no adopción) |
+
+**Método.**
+- **Solo `idfStation` (pluviográfico, 3.702.402):** intensidades de la Tabla 3.702.402.A para T = 10, 25, 50 y 100. Entre 10 y 100 años se interpola la tabla en ln T. Fuera de ese rango se escala desde el extremo más cercano con CF(T)/CF(Tref) de la Tabla 3.702.403.B de la misma estación. Así la lluvia crece con T y empalma con la tabla.
+- **Con `p10d_mm`, `daily` o `annualMax` (pluviométrico, 3.702.404):** P(t, T) = 1,1 · CD(t) · CF(T) · P10D (ec. 3.702.404.1), con CD y CF de `idfStation` (Tablas 3.702.403.A y B). Válida de 1 a 24 h.
+- **Menos de 1 h:** Bell (ec. 3.702.405.1) desde P(1 h, T = 10). Válida de 5 a 120 min y de T = 2 a 100.
+- Entre las duraciones de la tabla, la intensidad se interpola en escala log-log. CF se interpola en ln T. Fuera de la tabla (T > 200, o Bell con T > 100) se extrapola y se marca.
+
+**Valores:** `p24_T<T>` y `p1h_T<T>` (mm) para cada T; en modo pluviométrico, además `p10d` (mm). `result.tables.idf` lleva la tabla de intensidades (mm/h) para 5, 10, 15, 20, 30, 40, 50 y 60 min y 2, 4, 6, 8, 10, 12, 14, 18 y 24 h. Con `daily` o `annualMax`, `result.frequency` lleva la serie usada, los años descartados, los cuantiles de cada distribución, su χ² y la distribución tomada.
+
+**Alertas** (`flags`, quality `verify`): `T_outside_table`, `bell_outside_range`, `bell_table_mismatch` (Bell da más lluvia bajo 1 h que la tabla en 1 h: su factor de frecuencia difiere del de la estación), `short_record` (menos de 20 años válidos, 3.702.3), `completeness_unknown` (con `annualMax`), `distribution_suggested` (la distribución no está fijada en el caso).
+
+**Fuente de las tablas:** `engine/data/mc-v3-2019.json`, extraído del PDF del MC-V3 2019 con `scripts/extract-mc-tables.py`. El Complemento N°1 (2020) no modifica 3.702. **La edición 2025 del Manual (vigente desde el 01-01-2026) no está verificada.**
+
 ## 5. Respuesta de `run`
 
 ```json
@@ -141,6 +191,8 @@ Ops planificadas, todavía fuera del contrato: `rainfall` (T, IDF y estaciones),
   "result": { "op": "normal_depth", "values": [ … ], "warnings": [] }
 }
 ```
+
+Una op puede agregar `tables` (tablas con su unidad y fuente, por ejemplo la IDF) y otros campos propios que se describen en su sección de §4.
 
 Cada elemento de `values` describe **un número citable**:
 
@@ -169,5 +221,6 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.3.0** (2026-12-01): ops `return_period` y `rainfall`; `result.tables`. Tablas del MC-V3 2019 en `engine/data/`.
 - **0.2.0** (2026-12-01): op `watershed`; archivos de resultado en `outputs`; externo Python. El formato del caso no cambia (`hidro/0.1`).
 - **0.1.0** (2026-12-01): primera versión. Caso, manifiesto, `capabilities`, `validate`, `runs`, `query` y la op `normal_depth`.

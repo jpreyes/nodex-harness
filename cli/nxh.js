@@ -61,6 +61,11 @@ function human(cmd, out) {
         console.log("cauces candidatos del snap:");
         for (const c of out.result.outlet.candidates) console.log(`  ${c.selected ? "→" : " "} [${c.index}] ${fmt(c.area_km2)} km2 a ${c.distance_m} m`);
       }
+      if (out.result.tables?.idf) {
+        const t = out.result.tables.idf;
+        console.log(`IDF ${t.station} (${t.unit}):  ${"t".padStart(7)} ${t.T.map((T) => `T=${T}`.padStart(9)).join("")}`);
+        for (const r of t.rows) console.log(`${" ".repeat(24)}${(r.t_min < 60 ? `${r.t_min} min` : `${r.t_min / 60} h`).padStart(7)} ${t.T.map((T) => r.i[T].toFixed(2).padStart(9)).join("")}`);
+      }
       for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
       if (out.result.quality) console.log(`calidad: ${out.result.quality}`);
       for (const f of out.result.files ?? []) console.log(`archivo: ${f.file} (${f.role})`);

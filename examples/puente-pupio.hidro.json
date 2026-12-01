@@ -7,6 +7,9 @@
     "watershed": {
       "snap": { "radius_m": 60, "pick": "largest" },
       "dem": { "source": "glo30" }
+    },
+    "rainfall": {
+      "idfStation": "Illapel"
     }
   }
 }

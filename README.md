@@ -40,9 +40,13 @@ npm test
 node cli/nxh.js capabilities
 node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
 node cli/nxh.js run watershed examples/puente-pupio.hidro.json
+node cli/nxh.js run return_period examples/puente-pupio.hidro.json
+node cli/nxh.js run rainfall examples/puente-pupio.hidro.json
 ```
 
 La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
+
+`return_period` lee la Tabla 3.702.2.B según el tipo de obra y la categoría de ruta. `rainfall` entrega la lluvia de diseño y la curva IDF con las tablas de 3.702.4 del MC-V3 2019 (36 estaciones pluviográficas, coeficientes de duración y de frecuencia, Bell bajo 1 h), o desde una serie diaria de una estación pluviométrica, por año hidrológico y con filtro de completitud. Las tablas están en `engine/data/mc-v3-2019.json`, extraídas del PDF del Manual con `scripts/extract-mc-tables.py`. La edición 2025 del Manual todavía no está revisada.
 
 - La frontera del motor está en [`engine/contract/HIDRO-CONTRACT.md`](engine/contract/HIDRO-CONTRACT.md): el caso, el manifiesto de corrida y cada op.
 - Cada corrida queda en `<carpeta del caso>/.nxh/runs/<runId>/`, con el caso exacto, el resultado y sus hashes.
@@ -56,7 +60,7 @@ La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30
 
 ## Estado
 
-Harness hidráulico, contrato v0.2.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth` y `watershed` (cuenca). Lo que sigue son los datos pluviométricos y el período de retorno.
+Harness hidráulico, contrato v0.3.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period` y `rainfall` (lluvia de diseño e IDF). Lo que sigue es el caudal de diseño.
 
 ## Licencia
 
