@@ -18,8 +18,8 @@ test("runId has the opennodex format (UTC stamp + 6 hex)", () => {
 
 test("capabilities lists the ops and the pinned koi-flow commit", () => {
   const c = capabilities();
-  assert.equal(c.contractVersion, "0.13.0");
-  assert.deepEqual(c.ops.map((o) => o.name), ["normal_depth", "watershed", "return_period", "rainfall", "stations", "streamflow", "design_flow", "culvert", "bridge", "profiles", "report", "export_koi"]);
+  assert.equal(c.contractVersion, "0.14.0");
+  assert.deepEqual(c.ops.map((o) => o.name), ["normal_depth", "watershed", "return_period", "rainfall", "stations", "streamflow", "design_flow", "culvert", "bridge", "terrain", "profiles", "report", "export_koi"]);
   assert.equal(c.externals.koiFlow.present, true);
   assert.equal(c.externals.koiFlow.matchesPin, true);
 });
