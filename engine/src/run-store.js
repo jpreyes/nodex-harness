@@ -1,6 +1,7 @@
 // =============================================================================
 // Run store — HIDRO-CONTRACT §3. One folder per run:
 //   <store>/<runId>/run_manifest.json · case.snapshot.json · result.json
+//   plus any result files an op produces (e.g. basin.geojson), each hashed.
 // Fields mirror what opennodex already stores (runId, contractVersion, hashes),
 // so its bridge can ingest a manifest verbatim.
 // =============================================================================
@@ -26,7 +27,8 @@ export const defaultStore = (casePath) => join(dirname(resolve(casePath)), ".nxh
  * Persist one run and return its manifest.
  * @param {{ store: string, op: string, caseInfo: { path: string, bytes: Buffer },
  *           result: any, status: "ok"|"failed", error?: { message: string }|null,
- *           startedAt: Date, finishedAt: Date, externals: Record<string, any> }} r
+ *           startedAt: Date, finishedAt: Date, externals: Record<string, any>,
+ *           artifacts?: { role: string, file: string, content: string|Buffer }[] }} r
  */
 export function writeRun(r) {
   const runId = newRunId(r.startedAt);
@@ -36,6 +38,14 @@ export function writeRun(r) {
   writeFileSync(join(dir, "case.snapshot.json"), r.caseInfo.bytes);
   const resultBytes = Buffer.from(JSON.stringify(r.result ?? null, null, 2) + "\n", "utf8");
   writeFileSync(join(dir, "result.json"), resultBytes);
+  const extra = (r.artifacts ?? []).map(({ role, file, content }) => {
+    if (!/^[\w.-]+$/.test(file) || ["result.json", "case.snapshot.json", "run_manifest.json"].includes(file)) {
+      throw new Error(`bad artifact file name: ${file}`);
+    }
+    const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    writeFileSync(join(dir, file), bytes);
+    return { role, file, sha256: sha256(bytes) };
+  });
 
   const manifest = {
     runId,
@@ -47,7 +57,7 @@ export function writeRun(r) {
     startedAt: r.startedAt.toISOString(),
     finishedAt: r.finishedAt.toISOString(),
     inputs: [{ role: "case", file: "case.snapshot.json", sha256: sha256(r.caseInfo.bytes), source: r.caseInfo.path }],
-    outputs: [{ role: "result", file: "result.json", sha256: sha256(resultBytes) }],
+    outputs: [{ role: "result", file: "result.json", sha256: sha256(resultBytes) }, ...extra],
     externals: r.externals,
     error: r.error ?? null,
   };
@@ -76,9 +86,8 @@ export function readRun(store, runId) {
   if (!existsSync(join(dir, "run_manifest.json"))) throw new Error(`run ${runId} not found in ${resolve(store)}`);
   const manifest = JSON.parse(readFileSync(join(dir, "run_manifest.json"), "utf8"));
   const resultBytes = readFileSync(join(dir, "result.json"));
-  const caseBytes = readFileSync(join(dir, "case.snapshot.json"));
-  const intact =
-    sha256(resultBytes) === manifest.outputs.find((o) => o.role === "result")?.sha256 &&
-    sha256(caseBytes) === manifest.inputs.find((i) => i.role === "case")?.sha256;
-  return { manifest, result: JSON.parse(resultBytes.toString("utf8")), intact, dir };
+  const matches = (e) => existsSync(join(dir, e.file)) && sha256(readFileSync(join(dir, e.file))) === e.sha256;
+  const intact = manifest.outputs.every(matches) && manifest.inputs.filter((i) => i.file).every(matches);
+  const files = manifest.outputs.filter((o) => o.role !== "result").map((o) => ({ role: o.role, path: join(dir, o.file) }));
+  return { manifest, result: JSON.parse(resultBytes.toString("utf8")), intact, dir, files };
 }

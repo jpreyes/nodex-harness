@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.1.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.2.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -57,13 +57,13 @@ El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeni
 
 ## 3. Manifiesto de corrida (`run_manifest.json`)
 
-Cada corrida es una carpeta `<store>/<runId>/` con tres archivos: `run_manifest.json`, `case.snapshot.json` (los bytes exactos del caso) y `result.json`.
+Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.snapshot.json` (los bytes exactos del caso) y `result.json`. Una op puede dejar además **archivos de resultado** (por ejemplo `basin.geojson`); cada uno queda en `outputs` con su rol y su hash.
 
 ```json
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.1.0",
+  "contractVersion": "0.2.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -72,6 +72,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con tres archivos: `run_manifest.
   "inputs":  [{ "role": "case", "file": "case.snapshot.json", "sha256": "…", "source": "/ruta/al/canal.hidro.json" }],
   "outputs": [{ "role": "result", "file": "result.json", "sha256": "…" }],
   "externals": { "koiFlow": { "commit": "3afd47e…", "pinned": "3afd47e…", "matchesPin": true } },
+  // las ops que usan Python agregan "python": { "version", "packages" }
   "error": null
 }
 ```
@@ -84,8 +85,50 @@ Cada corrida es una carpeta `<store>/<runId>/` con tres archivos: `run_manifest.
 | Op | Desde | Entradas (`inputs.<op>`) | Qué entrega |
 |---|---|---|---|
 | `normal_depth` | 0.1.0 | `section`: `[{s, z}]` en m, ordenada por `s`; `Q` (m³/s); `n` (Manning); `slope` (m/m) | Nivel y profundidad normal, área, perímetro mojado, ancho superficial, radio hidráulico, velocidad, Froude y régimen. Flujo uniforme, sección única |
+| `watershed` | 0.2.0 | Ver §4.1 | Cuenca aportante en un punto: polígono, cauce principal y morfometría sobre el raster, con los cauces candidatos del snap y las alertas de calidad |
 
-Ops planificadas, todavía fuera del contrato: `watershed` (cuenca), `rainfall` (T, IDF y estaciones), `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
+Ops planificadas, todavía fuera del contrato: `rainfall` (T, IDF y estaciones), `design_flow` (selector MC-V3), `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
+
+### 4.1 `watershed`
+
+```json
+"watershed": {
+  "outlet": { "lon": -71.0731, "lat": -31.9501 },
+  "snap":   { "radius_m": 60, "minArea_km2": 0.01, "pick": "largest" },
+  "dem":    { "source": "glo30" },
+  "window": { "initial_km": 6, "max_km": 100 },
+  "boundary": "cuenca-dibujada.geojson"
+}
+```
+
+| Campo | Por defecto | Significado |
+|---|---|---|
+| `outlet` | `site` del caso | Punto donde va la obra (WGS84) |
+| `snap.radius_m` | 60 | Radio de búsqueda del cauce. Con `0` se usa la celda del punto, sin snap |
+| `snap.minArea_km2` | 0,01 | Área aportante mínima para considerar una celda como cauce |
+| `snap.pick` | `"largest"` | `"largest"`: el cauce de mayor área dentro del radio. `"nearest"`: el cauce más cercano al punto. Un número: el índice de `outlet.candidates` de una corrida anterior |
+| `dem` | `{ "source": "glo30" }` | `glo30`: Copernicus DEM GLO-30, reproyectado a UTM con celda de 30 m. `{ "path": "...", "resolution_m": 5 }`: DEM del proyecto (GeoTIFF, ruta relativa al caso). Si está en coordenadas geográficas se reproyecta a UTM con `resolution_m` |
+| `window` | 6 km / 100 km | Lado inicial y máximo de la ventana de ruteo, centrada en el punto. Si la cuenca toca el borde, la ventana se duplica hasta el máximo |
+| `boundary` | — | GeoJSON (WGS84) con una cuenca dibujada o levantada. Si se da, **no se delinea**: la morfometría se calcula sobre ese polígono, y la cuenca del DEM en el mismo punto queda solo como contraste |
+
+**Método.** El DEM se reproyecta a UTM (huso según la longitud del punto). Se rellenan pozos y depresiones, se resuelven las zonas planas y se calcula la dirección de flujo D8 y la acumulación (pysheds). La cuenca son las celdas que drenan a la celda del exutorio.
+
+**Snap.** Se buscan las celdas de cauce dentro del radio y se agrupan por cauce: dos celdas son del mismo cauce si una drena a la otra dentro del radio sin una confluencia que más que duplique el área. Cada grupo es un candidato, ordenado de mayor a menor área; su exutorio es la celda de ese cauce más cercana al punto. Si el cauce elegido no es el más cercano al punto y el caso no fija `pick` con un número ni usa `radius_m: 0`, la cuenca queda **por verificar**: es el caso de un clic sobre un estero que salta al río (un mismo clic puede dar 1 km² o 100 km²).
+
+**Valores** (`values[].id`): `area` (km², conteo de celdas; en modo `boundary`, área del polígono), `perimeter` (km, contorno simplificado con tolerancia de una celda), `compactness` (Kc de Gravelius), `z_outlet`, `z_min`, `z_max`, `z_mean` (m), `slope_mean` (m/m, promedio de la pendiente por celda), `depression_share` (fracción de la cuenca en depresiones rellenadas), `channel_length` (km, recorrido de flujo más largo hasta la divisoria), `channel_drop` (m), `channel_slope` (m/m, desnivel / longitud), `channel_slope_ts` (m/m, Taylor–Schwarz en 10 tramos), `centroid_channel_length` (km, distancia por el cauce desde el exutorio hasta el punto más cercano al centroide), `outlet_lon`, `outlet_lat`, `snap_distance` (m), `centroid_lon`, `centroid_lat`.
+
+**Además del contrato de §5,** `result` lleva:
+- `quality`: `"ok"` o `"verify"`. Con `"verify"`, la cuenca no debe alimentar el caudal de diseño sin que el ingeniero la confirme en `adopted`.
+- `flags`: `[{ code, message }]`. Códigos: `snap_ambiguous`, `small_basin_dem` (menos de 2 km² con un DEM de 25 m o más), `tiny_basin` (menos de 0,1 km²), `flat_divide` (pendiente media bajo 3 % o más del 5 % de la cuenca en depresiones rellenadas), `nodata_in_basin`, `boundary_mismatch` (modo `boundary`: IoU bajo 0,7 o diferencia de área sobre 15 % contra la cuenca del DEM).
+- `outlet`: el punto pedido, el exutorio adoptado, `pick` y `candidates` (`index`, `lon`, `lat`, `area_km2`, `distance_m`).
+- `dem`: fuente, resolución, CRS, ventana, teselas, SHA-256 del raster usado, ampliaciones y atribución.
+- `comparison` (modo `boundary`): área de la cuenca del DEM e IoU contra el polígono.
+
+**Archivo de resultado:** `basin.geojson` (WGS84), con la cuenca para presentar, el contorno exacto del raster, el cauce principal, el punto pedido, el exutorio y los candidatos.
+
+**Fallas (código 1):** no hay cauce dentro del radio; la cuenca toca el borde de la ventana máxima o del DEM del proyecto; no se pudo leer el DEM. Los umbrales de las alertas vienen del experimento de 26 cuencas (norte y sur de Chile); no son norma.
+
+**Límite conocido:** una divisoria endorreica o plana que el DEM resuelve con pendiente (el altiplano en Coscaya: GLO-30, MERIT y koi-flow coinciden en ~168 km² y la cuenca oficial tiene 114 km²) no deja señal en el DEM y no levanta alerta. Solo se detecta contrastando con un área conocida (estación DGA o CAMELS-CL) o con cartografía.
 
 ## 5. Respuesta de `run`
 
@@ -120,8 +163,11 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 ## 7. Externos
 
 - **koi-flow** está fijado como submódulo en `vendor/koi-flow`. El manifiesto registra el commit en uso y si coincide con el fijado.
+- **Python** (solo `watershed`): pysheds, rasterio, shapely y pyproj, con las versiones de `engine/py/requirements.txt`. El motor usa `NXH_PYTHON` si está definido; si no, `.venv` del repo; si no, `python`. El manifiesto registra la versión de Python y de cada paquete.
+- **Copernicus DEM GLO-30** se lee desde AWS Open Data y se guarda en `<carpeta del caso>/.nxh/cache/`. El resultado lleva su atribución.
 - Desde aquí koi-flow no se modifica. Una corrección suya se hace en su repo y llega aquí subiendo el commit fijado.
 
 ## 8. Registro de cambios
 
+- **0.2.0** (2026-12-01): op `watershed`; archivos de resultado en `outputs`; externo Python. El formato del caso no cambia (`hidro/0.1`).
 - **0.1.0** (2026-12-01): primera versión. Caso, manifiesto, `capabilities`, `validate`, `runs`, `query` y la op `normal_depth`.

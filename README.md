@@ -29,15 +29,20 @@ Del punto en el mapa a la memoria hidráulica, según el Manual de Carreteras (M
 
 ## Uso
 
-Requiere Node 20 o superior y git.
+Requiere Node 20 o superior, git y, para la cuenca, Python 3.11 o superior.
 
 ```
 git clone --recurse-submodules https://github.com/jpreyes/nodex-harness
 cd nodex-harness
+python -m venv .venv
+.venv/Scripts/python -m pip install -r engine/py/requirements.txt   # en Linux o macOS: .venv/bin/python
 npm test
 node cli/nxh.js capabilities
 node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
+node cli/nxh.js run watershed examples/puente-pupio.hidro.json
 ```
+
+La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
 
 - La frontera del motor está en [`engine/contract/HIDRO-CONTRACT.md`](engine/contract/HIDRO-CONTRACT.md): el caso, el manifiesto de corrida y cada op.
 - Cada corrida queda en `<carpeta del caso>/.nxh/runs/<runId>/`, con el caso exacto, el resultado y sus hashes.
@@ -51,7 +56,7 @@ node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
 
 ## Estado
 
-Semana 0–1 del harness hidráulico: contrato v0.1.0, almacén de corridas, CLI `nxh`, servidor MCP y koi-flow fijado como submódulo. La op `normal_depth` prueba la cadena completa. Lo que sigue es la cuenca.
+Harness hidráulico, contrato v0.2.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth` y `watershed` (cuenca). Lo que sigue son los datos pluviométricos y el período de retorno.
 
 ## Licencia
 

@@ -1,0 +1,12 @@
+{
+  "contract": "hidro/0.1",
+  "name": "Puente Estero Pupío (ejemplo)",
+  "structure": { "type": "bridge", "roadCategory": "collector" },
+  "site": { "lon": -71.07306820521673, "lat": -31.950077915878058, "label": "Estero Pupío en El Romero (estación DGA 04810001)" },
+  "inputs": {
+    "watershed": {
+      "snap": { "radius_m": 60, "pick": "largest" },
+      "dem": { "source": "glo30" }
+    }
+  }
+}

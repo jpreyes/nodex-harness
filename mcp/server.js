@@ -18,7 +18,8 @@ const INSTRUCTIONS = `nxh — motor hidráulico de nodex-harness (HIDRO-CONTRACT
 - El caso (*.hidro.json) es la fuente de verdad. Cámbialo con tus herramientas de archivo, como diffs que el ingeniero ve; este servidor nunca lo escribe.
 - Todo número que reportes viene de hydro_run o hydro_query, citando su runId. Nunca de memoria.
 - Las decisiones (T, método, Q de diseño) las propones tú, pero solo el ingeniero las escribe en "adopted", con justificación.
-- Si una corrida falla, informa el error; no inventes el resultado.`;
+- Si una corrida falla, informa el error; no inventes el resultado.
+- Cuenca (op watershed): muestra al ingeniero los cauces candidatos del snap (área y distancia) y el archivo basin.geojson. Si quality es "verify", explica cada alerta y pide que confirme el cauce (snap.pick con el índice) o que entregue topografía o un polígono (boundary) antes de usar el área para un caudal. Con GLO-30 la primera corrida descarga el DEM y puede tardar minutos.`;
 
 const storeProps = {
   case: { type: "string", description: "Case file whose folder holds the run store (<case folder>/.nxh/runs)" },
@@ -40,7 +41,7 @@ const TOOLS = [
   },
   {
     name: "hydro_run",
-    description: "Run one op on a case and record it (runId, manifest with hashes). Returns every value with method, source, inputs and assumptions.",
+    description: "Run one op on a case and record it (runId, manifest with hashes). Returns every value with method, source, inputs and assumptions. Ops: normal_depth, watershed (basin at the case's site; may download GLO-30 and take minutes).",
     inputSchema: {
       type: "object",
       properties: { op: { type: "string", description: "Op name, see hydro_capabilities" }, case: { type: "string" }, store: storeProps.store },

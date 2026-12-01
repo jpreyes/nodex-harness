@@ -9,8 +9,10 @@ import { resolve } from "node:path";
 import { readCase, validateCase } from "./case.js";
 import { writeRun, listRuns, readRun, defaultStore } from "./run-store.js";
 import { koiStatus } from "./koi.js";
+import { pythonStatus } from "./python.js";
 import { CONTRACT, CONTRACT_VERSION, CASE_TAG, ENGINE } from "./version.js";
 import normalDepth from "./ops/normal-depth.js";
+import watershed from "./ops/watershed.js";
 
 /** koi-flow provenance for a manifest — machine-independent (no local paths). */
 function koiProvenance() {
@@ -19,7 +21,7 @@ function koiProvenance() {
 }
 
 /** @type {Map<string, { name: string, summary: string, needsCase: boolean, run: Function }>} */
-export const OPS = new Map([normalDepth].map((op) => [op.name, op]));
+export const OPS = new Map([normalDepth, watershed].map((op) => [op.name, op]));
 
 export function capabilities() {
   return {
@@ -29,7 +31,7 @@ export function capabilities() {
     caseTag: CASE_TAG,
     engine: { ...ENGINE },
     ops: [...OPS.values()].map(({ name, summary }) => ({ name, summary })),
-    externals: { koiFlow: koiStatus() },
+    externals: { koiFlow: koiStatus(), python: pythonStatus() },
   };
 }
 
@@ -63,16 +65,18 @@ export async function run(opName, casePath, opts = {}) {
 
   const store = opts.store ?? defaultStore(info.path);
   const startedAt = new Date();
-  let result = null, status = "ok", error = null;
+  let result = null, status = "ok", error = null, artifacts = [], opExternals = {};
   try {
-    result = await op.run({ caseData: info.data, casePath: info.path });
+    // an op may return result files (artifacts) and externals for the manifest; both leave result.json
+    ({ artifacts = [], externals: opExternals = {}, ...result } = await op.run({ caseData: info.data, casePath: info.path }));
+    if (artifacts.length) result.files = artifacts.map(({ role, file }) => ({ role, file }));
   } catch (e) {
     status = "failed";
     error = { message: e?.message ?? String(e), ...(e?.inputErrors ? { inputErrors: e.inputErrors } : {}) };
   }
   const { manifest, manifestPath } = writeRun({
-    store, op: opName, caseInfo: info, result, status, error,
-    startedAt, finishedAt: new Date(), externals: { koiFlow: koiProvenance() },
+    store, op: opName, caseInfo: info, result, status, error, artifacts,
+    startedAt, finishedAt: new Date(), externals: { koiFlow: koiProvenance(), ...opExternals },
   });
   return status === "ok"
     ? { ok: true, exitCode: 0, runId: manifest.runId, status, manifestPath, result }
@@ -87,8 +91,8 @@ export function runs(store) {
 /** @param {string} store @param {string} runId */
 export function show(store, runId) {
   try {
-    const { manifest, result, intact } = readRun(store, runId);
-    return { ok: true, intact, manifest, result };
+    const { manifest, result, intact, files } = readRun(store, runId);
+    return { ok: true, intact, manifest, result, files };
   } catch (e) {
     return { ok: false, error: { message: e.message } };
   }

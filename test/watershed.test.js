@@ -1,0 +1,104 @@
+// Op `watershed` on a synthetic DEM with a known catchment — no network.
+// Skipped when the Python environment is missing (see engine/py/requirements.txt).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { run, show, query } from "../engine/src/index.js";
+import { pythonPath, pythonStatus } from "../engine/src/python.js";
+import { tmp, writeCase } from "./helpers.js";
+
+const GEN = fileURLToPath(new URL("./py/synthetic_dem.py", import.meta.url));
+const py = pythonStatus();
+const skip = py.present ? false : `Python environment unavailable: ${py.error}`;
+const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+
+/** Synthetic valley in a fresh folder; returns the folder and the generator's description. */
+function valley(...flags) {
+  const d = tmp();
+  const r = spawnSync(pythonPath(), [GEN, d, ...flags], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return { d, g: JSON.parse(r.stdout) };
+}
+
+const wsCase = (g, watershed = {}) => ({
+  contract: "hidro/0.1", name: "Alcantarilla sintética", structure: { type: "culvert" },
+  site: { ...g.outlet, label: "eje del valle" },
+  inputs: { watershed: { dem: { path: "dem.tif" }, ...watershed } },
+});
+const val = (out, id) => out.result.values.find((v) => v.id === id).value;
+const near = (a, b, tol) => Math.abs(a - b) <= tol * Math.abs(b);
+
+test("watershed delineates the analytic catchment and records basin.geojson with its hash", { skip }, async () => {
+  const { d, g } = valley();
+  const p = writeCase(d, wsCase(g));
+  const out = await run("watershed", p);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.equal(out.result.mode, "delineated");
+  assert.ok(near(val(out, "area"), g.expected.area_km2, 0.02), `area ${val(out, "area")} vs ${g.expected.area_km2}`);
+  assert.ok(near(val(out, "channel_length"), g.expected.channel_length_km, 0.03), `L ${val(out, "channel_length")}`);
+  assert.ok(Math.abs(val(out, "channel_drop") - g.expected.channel_drop_m) <= 2);
+  assert.ok(val(out, "snap_distance") < 1, "the click is on the axis: no snap");
+  assert.equal(out.result.outlet.candidates.length, 1);
+  assert.equal(out.result.quality, "ok", JSON.stringify(out.result.flags));
+  for (const v of out.result.values) assert.ok(v.method && v.source && v.unit && v.inputs && v.assumptions, `${v.id} provenance`);
+
+  const store = join(d, ".nxh", "runs");
+  const s = show(store, out.runId);
+  assert.equal(s.intact, true);
+  const basin = s.manifest.outputs.find((o) => o.role === "basin");
+  assert.equal(basin.sha256, sha(join(store, out.runId, "basin.geojson")));
+  assert.deepEqual(out.result.files, [{ role: "basin", file: "basin.geojson" }]);
+  assert.equal(s.manifest.externals.python.packages.pysheds, "0.5");
+  const gj = JSON.parse(readFileSync(s.files[0].path, "utf8"));
+  assert.deepEqual([...new Set(gj.features.map((f) => f.properties.role))], ["basin", "basin_raster", "main_channel", "click", "outlet", "candidate"]);
+  assert.equal(query(store, out.runId, "area").value.value, val(out, "area"));
+});
+
+test("watershed grows the window until the basin no longer touches its edge", { skip }, async () => {
+  const { d, g } = valley();
+  const out = await run("watershed", writeCase(d, wsCase(g, { window: { initial_km: 1, max_km: 8 } })));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.ok(out.result.dem.expansions >= 1);
+  assert.ok(near(val(out, "area"), g.expected.area_km2, 0.02));
+});
+
+test("several streams within the snap radius flag the basin for verification; a pinned pick clears it", { skip }, async () => {
+  const { d, g } = valley();
+  const off = { lon: g.outlet.lon + 0.00025, lat: g.outlet.lat }; // ~24 m east of the axis
+  const amb = await run("watershed", writeCase(d, wsCase(g, { outlet: off, snap: { radius_m: 60, minArea_km2: 0.001 } })));
+  assert.equal(amb.ok, true, JSON.stringify(amb.error));
+  assert.ok(amb.result.outlet.candidates.length > 1);
+  assert.equal(amb.result.quality, "verify");
+  assert.ok(amb.result.flags.some((f) => f.code === "snap_ambiguous"));
+  assert.ok(near(val(amb, "area"), g.expected.area_km2, 0.03), "largest = the valley axis");
+
+  const pinned = await run("watershed", writeCase(d, wsCase(g, { outlet: off, snap: { radius_m: 60, minArea_km2: 0.001, pick: 0 } }), "fijo.hidro.json"));
+  assert.ok(!pinned.result.flags.some((f) => f.code === "snap_ambiguous"));
+});
+
+test("an imported boundary is measured as drawn and contrasted with the DEM catchment", { skip }, async () => {
+  const { d, g } = valley();
+  const out = await run("watershed", writeCase(d, wsCase(g, { boundary: "boundary.geojson" })));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.equal(out.result.mode, "boundary");
+  assert.ok(near(val(out, "area"), g.expected.area_km2, 0.01), `area ${val(out, "area")}`);
+  assert.ok(out.result.comparison.iou > 0.95, `IoU ${out.result.comparison.iou}`);
+  assert.ok(!out.result.flags.some((f) => f.code === "boundary_mismatch"));
+});
+
+test("a basin cut by the edge of the project DEM fails (run recorded), and bad inputs are reported", { skip }, async () => {
+  const { d, g } = valley("--no-north-ridge");
+  const out = await run("watershed", writeCase(d, wsCase(g)));
+  assert.equal(out.ok, false);
+  assert.equal(out.exitCode, 1);
+  assert.match(out.error.message, /borde del DEM del proyecto/);
+  assert.equal(show(join(d, ".nxh", "runs"), out.runId).manifest.status, "failed");
+
+  const bad = await run("watershed", writeCase(d, { ...wsCase(g, { snap: { pick: "biggest" } }), site: undefined }, "malo.hidro.json"));
+  assert.equal(bad.exitCode, 1);
+  assert.deepEqual(bad.error.inputErrors.map((e) => e.split(":")[0]), ["outlet", "snap.pick"]);
+});

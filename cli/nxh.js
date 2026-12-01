@@ -45,6 +45,10 @@ function human(cmd, out) {
       console.log(`nxh ${out.engine.version} · contract ${out.contract} ${out.contractVersion} · case ${out.caseTag}`);
       for (const op of out.ops) console.log(`  ${op.name.padEnd(16)} ${op.summary}`);
       console.log(`koi-flow: ${k.present ? (k.commit ?? "?").slice(0, 7) : "missing"}${k.matchesPin ? " (pinned)" : ` — pinned ${k.pinned.slice(0, 7)}`}`);
+      const py = out.externals.python;
+      console.log(py.present
+        ? `python: ${py.version} · ${Object.entries(py.packages).map(([n, v]) => `${n} ${v ?? "missing"}`).join(" · ")}`
+        : `python: unavailable — ${py.error}\n  ${py.hint}`);
       break;
     }
     case "validate":
@@ -53,7 +57,13 @@ function human(cmd, out) {
       break;
     case "run":
       for (const v of out.result.values) console.log(`  ${v.label.padEnd(36)} ${fmt(v.value).padStart(10)} ${v.unit}`);
+      if (out.result.outlet?.candidates?.length > 1) {
+        console.log("cauces candidatos del snap:");
+        for (const c of out.result.outlet.candidates) console.log(`  ${c.selected ? "→" : " "} [${c.index}] ${fmt(c.area_km2)} km2 a ${c.distance_m} m`);
+      }
       for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
+      if (out.result.quality) console.log(`calidad: ${out.result.quality}`);
+      for (const f of out.result.files ?? []) console.log(`archivo: ${f.file} (${f.role})`);
       console.log(`run ${out.runId} — ${out.manifestPath}`);
       break;
     case "runs list":
