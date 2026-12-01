@@ -83,7 +83,7 @@ test("Linsley UH governs for 25–4.500 km², with the basin read from an adopte
   const m = out.result.methods.find((x) => x.id === "hu_linsley").values[100];
   // DGA §2.3: the synthetic UH storm lasts the California Tc
   assert.equal(out.result.tc.hu.min, out.result.tc.formulas.california.min);
-  const ref = huPeak({ zone: "I", A: 129.07, tc_h: out.result.tc.hu.min / 60, P: m.P_tc, CN: val(out, "CN"), basin: { L: 17.05, Lg: 7.56, S: 0.103 } });
+  const ref = huPeak({ zone: "I", A: 129.07, tc_h: out.result.tc.hu.min / 60, P: m.P_tc, CN: val(out, "CN"), basin: { L: 17.05, Lg: 7.56, S: 0.42 } }); // DGA §2.1: mean slope of the basin
   assert.ok(near(val(out, "q_design_T100"), ref.Qp, 1e-12));
   // the snow line of Tabla 2.1 at 31,98° S (≈ 2.140 m) is under z_max = 2.398 m and this run has no hypsometry:
   // the pluvial area cannot be cut and the total area is used (flagged)

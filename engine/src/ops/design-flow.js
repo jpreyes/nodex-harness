@@ -372,7 +372,7 @@ export default {
     const qv = []; // citable values
     const used = { A_km2: A, ...(pl.reduced ? { A_pluvial_km2: +Ap.toFixed(3) } : {}), tc_min: +tc.toFixed(2), CN: CN != null ? +CN.toFixed(1) : null, idfStation: rain.station, T: Ts, basin: basin.source };
     const areaNote = (m) => m.area === "pluvial" ? `área pluvial ${Ap.toFixed(2)} km² bajo la línea de nieves${pl.snowLine.m != null ? ` de ${pl.snowLine.m.toFixed(0)} m` : ""} (DGA §2.2)` : `área aportante total ${A.toFixed(2)} km²`;
-    const base = (extra = []) => ["caudal peak de escorrentía directa, sin caudal base", "lluvia puntual de la IDF como lluvia media de la cuenca (sin reducción por área)", ...extra];
+    const base = (extra = []) => ["caudal peak de escorrentía directa, sin caudal base", "lluvia puntual de la IDF como lluvia media de la cuenca, sin reducción areal: el MC-V3 (3.702) y la DGA (1995) no la prescriben y los métodos DGA están calibrados con lluvia puntual", ...extra];
     const val = (id, label, value, unit, method, source, assumptions = base()) => ({ id, label, value, unit, method, source, inputs: used, assumptions });
     const rainMethods = !pl.none;
 
@@ -418,10 +418,13 @@ export default {
       else if (!zone) flag("outside_method_region", "el hidrograma sintético de la DGA vale entre las regiones III y X; el centroide está fuera — no se calcula");
       else if (!(Number.isFinite(pb.Lg) && pb.Lg > 0)) flag("hu_missing_lg", "falta la longitud al centro de gravedad (Lg): no se calcula el hidrograma sintético");
       else {
+        // DGA (1995) §2.1 and §3.2.1: S of the synthetic UH relations is the mean slope of the BASIN
+        const huS = Number.isFinite(pb.slopeMean) && pb.slopeMean > 0 ? pb.slopeMean : pb.S;
+        if (huS === pb.S) flag("linsley_channel_slope", "falta la pendiente media de la cuenca (DGA §2.1): el hidrograma Linsley usa la pendiente del cauce (dé basin.slope_mean)");
         const vals = {};
         for (const T of Ts) {
           const P = idf.rain(tcHu, T).mm;
-          const r = huPeak({ zone, A: Ap, tc_h: tcHu / 60, P, CN, basin: { L: pb.L, Lg: pb.Lg, S: pb.S } });
+          const r = huPeak({ zone, A: Ap, tc_h: tcHu / 60, P, CN, basin: { L: pb.L, Lg: pb.Lg, S: huS } });
           if (r.shortStorm) flag("storm_shorter_than_tu", `Tc (${(tcHu / 60).toFixed(2)} h) es menor que la mitad del tiempo unitario tu (${r.tu.toFixed(2)} h)`);
           vals[T] = { P_tc: P, Pe: r.Pe, Q: r.Qp, tPeak_h: r.tPeak, tp_h: r.tp, tB_h: r.tB, qp: r.qp, N: r.N, tR_h: r.tR };
         }
