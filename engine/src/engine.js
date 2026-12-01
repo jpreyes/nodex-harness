@@ -18,6 +18,7 @@ import rainfall from "./ops/rainfall.js";
 import stations from "./ops/stations.js";
 import streamflow from "./ops/streamflow.js";
 import designFlow from "./ops/design-flow.js";
+import culvert from "./ops/culvert.js";
 
 /** koi-flow provenance for a manifest — machine-independent (no local paths). */
 function koiProvenance() {
@@ -26,7 +27,7 @@ function koiProvenance() {
 }
 
 /** @type {Map<string, { name: string, summary: string, needsCase: boolean, run: Function }>} */
-export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow].map((op) => [op.name, op]));
+export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow, culvert].map((op) => [op.name, op]));
 
 export function capabilities() {
   return {

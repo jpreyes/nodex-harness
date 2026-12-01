@@ -1,0 +1,30 @@
+{
+  "contract": "hidro/0.1",
+  "name": "Alcantarilla de cajón (ejemplo)",
+  "structure": { "type": "culvert", "roadCategory": "collector" },
+  "inputs": {
+    "return_period": { "culvertClass": "large" },
+    "culvert": {
+      "shape": "box",
+      "code": 7,
+      "D_m": 1.5,
+      "B_m": 2.0,
+      "length_m": 18,
+      "slope": 0.02,
+      "material": "concrete",
+      "entrance": "box_wings_30_75_square",
+      "stream": "natural",
+      "sapAboveInvert_m": 2.6,
+      "soil": "grava",
+      "flowRegime": "intermittent",
+      "tailwater": {
+        "channel": {
+          "section": [{ "s": 0, "z": 2 }, { "s": 0, "z": 0 }, { "s": 3, "z": 0 }, { "s": 3, "z": 2 }],
+          "n": 0.035,
+          "slope": 0.005
+        }
+      },
+      "Q": { "design": 6.0, "verification": 8.5 }
+    }
+  }
+}

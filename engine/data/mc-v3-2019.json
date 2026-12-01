@@ -2833,5 +2833,294 @@
    100
   ],
   "form": "P(t,T) = (0,54·t^0,25 − 0,50)·(0,21·ln T + 0,52)·P(60 min, T=10), t en minutos"
+ },
+ "culverts": {
+  "min_diameter": {
+   "section": "3.703.204(1)",
+   "pdf_page": 704,
+   "rule": "caminos locales o de desarrollo: 0,8 m, o 1 m si la obra mide más de 10 m; demás categorías: 1 m",
+   "local_development": {
+    "m": 0.8,
+    "m_if_longer_than_10m": 1.0
+   },
+   "other": 1.0
+  },
+  "barrel_spacing": {
+   "section": "3.703.204(1)",
+   "pdf_page": 704,
+   "rule": "mitad del diámetro, mínimo 0,4 m, máximo 1 m"
+  },
+  "he_max": {
+   "table": "Tabla 3.703.301.A",
+   "pdf_page": 707,
+   "note": "He máximo no puede sobrepasar la cota exterior del SAP − 0,3 m; losas con L > 6,0 m llevan revancha como puentes",
+   "canal": {
+    "pipe": "D",
+    "box": "H",
+    "slab": "H - 0.10"
+   },
+   "natural_design": {
+    "pipe": "D + 0.3",
+    "box": "H + 0.3",
+    "slab": "H - 0.10"
+   },
+   "natural_verification": {
+    "pipe": "D + 0.6",
+    "box": "H + 0.6",
+    "slab": "H"
+   },
+   "sap_margin_m": 0.3,
+   "slab_max_span_m": 6.0
+  },
+  "v_max": {
+   "table": "Tabla 3.703.301.B",
+   "pdf_page": 708,
+   "unit": "m/s",
+   "source": "Manual de Carreteras de California",
+   "rows": {
+    "arena_fina": [
+     0.75,
+     0.75
+    ],
+    "arcilla_arenosa": [
+     0.75,
+     0.75
+    ],
+    "arcilla_limosa": [
+     0.9,
+     0.9
+    ],
+    "arcilla_fina": [
+     1.0,
+     1.0
+    ],
+    "ceniza_volcanica": [
+     1.2,
+     1.0
+    ],
+    "grava_fina": [
+     1.5,
+     1.2
+    ],
+    "arcilla_dura": [
+     1.8,
+     1.4
+    ],
+    "graduado_arcilla_grava": [
+     2.0,
+     1.5
+    ],
+    "graduado_limo_grava": [
+     2.1,
+     1.7
+    ],
+    "grava": [
+     2.3,
+     1.8
+    ],
+    "grava_gruesa": [
+     2.4,
+     2.0
+    ],
+    "grava_piedras_bajo_15cm": [
+     2.7,
+     2.1
+    ],
+    "grava_piedras_sobre_20cm": [
+     3.0,
+     2.4
+    ]
+   },
+   "columns": [
+    "intermitente",
+    "permanente"
+   ]
+  },
+  "inlet_polynomial": {
+   "table": "Tabla 3.703.303.A",
+   "pdf_page": 719,
+   "equation": "ec. 3.703.303(1).1",
+   "form": "He = [a + b·zF + c·(zF)² + d·(zF)³ + e·(zF)⁴ + f·(zF)⁵ − 0,5·i]·D ; F = Q/D^2,5 (circular) o Q/(B·D^1,5) (cajón); z = 1,81130889",
+   "z": 1.81130889,
+   "valid_he_over_d": [
+    0.5,
+    3.0
+   ],
+   "codes": {
+    "1": {
+     "shape": "circular",
+     "label": "circular de hormigón (o PEAD liso), aristas vivas, muro frontal, alas 33g ≤ β ≤ 83g",
+     "c": [
+      0.087483,
+      0.706578,
+      -0.2533,
+      0.0667,
+      -0.00662,
+      0.000251
+     ]
+    },
+    "2": {
+     "shape": "circular",
+     "label": "circular de hormigón, aristas ranuradas, muro frontal, alas 33g ≤ β ≤ 83g",
+     "c": [
+      0.114099,
+      0.653562,
+      -0.2336,
+      0.059772,
+      -0.00616,
+      0.000243
+     ]
+    },
+    "3": {
+     "shape": "circular",
+     "label": "circular de hormigón, aristas ranuradas, tubo prolongado (sin muros ni alas)",
+     "c": [
+      0.108786,
+      0.662381,
+      -0.2338,
+      0.057959,
+      -0.00558,
+      0.000205
+     ]
+    },
+    "4": {
+     "shape": "circular",
+     "label": "circular de acero corrugado, muro frontal, alas 33g ≤ β ≤ 83g",
+     "c": [
+      0.167433,
+      0.538595,
+      -0.14937,
+      0.039154,
+      -0.00344,
+      0.000116
+     ]
+    },
+    "5": {
+     "shape": "circular",
+     "label": "circular de acero corrugado (o PEAD liso), tubo cortado a bisel (sin alas)",
+     "c": [
+      0.107137,
+      0.757789,
+      -0.3615,
+      0.123393,
+      -0.01606,
+      0.000767
+     ]
+    },
+    "6": {
+     "shape": "circular",
+     "label": "circular de acero corrugado (o PEAD liso), tubo prolongado (sin muros ni alas)",
+     "c": [
+      0.187321,
+      0.567719,
+      -0.15654,
+      0.044705,
+      -0.00344,
+      9e-05
+     ]
+    },
+    "7": {
+     "shape": "box",
+     "label": "cajón, aristas vivas, muro frontal, alas 33g ≤ β ≤ 83g",
+     "c": [
+      0.072493,
+      0.507087,
+      -0.11747,
+      0.02217,
+      -0.00149,
+      3.8e-05
+     ]
+    },
+    "8": {
+     "shape": "box",
+     "label": "cajón, aristas vivas, muro frontal, alas β = 17g o 100g",
+     "c": [
+      0.122117,
+      0.505435,
+      -0.10856,
+      0.020781,
+      -0.00137,
+      3.5e-05
+     ]
+    },
+    "9": {
+     "shape": "box",
+     "label": "cajón, aristas vivas, muro frontal, alas β = 0g",
+     "c": [
+      0.144133,
+      0.461363,
+      -0.09215,
+      0.020003,
+      -0.00136,
+      3.6e-05
+     ]
+    },
+    "10": {
+     "shape": "box",
+     "label": "cajón, aristas biseladas, muro frontal, alas 50g",
+     "c": [
+      0.156609,
+      0.398935,
+      -0.06404,
+      0.011201,
+      -0.00064,
+      1.5e-05
+     ]
+    }
+   }
+  },
+  "ke": {
+   "table": "Tabla 3.703.304.A",
+   "pdf_page": 724,
+   "rows": {
+    "concrete_projecting_groove": 0.2,
+    "concrete_projecting_square": 0.5,
+    "concrete_headwall_groove": 0.2,
+    "concrete_headwall_square": 0.5,
+    "concrete_headwall_rounded": 0.2,
+    "concrete_headwall_beveled": 0.2,
+    "cmp_projecting": 0.9,
+    "cmp_headwall_square": 0.5,
+    "cmp_headwall_beveled": 0.2,
+    "hdpe_projecting": 0.9,
+    "hdpe_headwall_square": 0.5,
+    "hdpe_headwall_beveled": 0.2,
+    "box_headwall_square": 0.5,
+    "box_headwall_rounded": 0.2,
+    "box_wings_30_75_square": 0.4,
+    "box_wings_30_75_rounded": 0.2,
+    "box_wings_10_25_square": 0.5,
+    "box_wings_parallel_square": 0.7
+   }
+  },
+  "manning_n": {
+   "table": "Tabla 3.703.304.B",
+   "pdf_page": 724,
+   "rows": {
+    "concrete": 0.012,
+    "cmp_68x13": 0.024,
+    "cmp_68x13_25pct_paved": 0.021,
+    "cmp_68x13_paved": 0.012,
+    "cmp_76x25": 0.027,
+    "cmp_76x25_25pct_paved": 0.023,
+    "cmp_76x25_paved": 0.012,
+    "cmp_152x51_25pct_paved": 0.026,
+    "cmp_152x51_paved": 0.012,
+    "hdpe_smooth": 0.012
+   }
+  },
+  "outlet_control": {
+   "equations": [
+    "ec. 3.703.304(1).1: H = (1 + Ke + 19,6·n²·L/R^1,33)·V²/19,6",
+    "ec. 3.703.304(2).1: He = H1 + H − L·i ; H1 = TW si TW ≥ D, si no máx(TW, (hc + D)/2)",
+    "ec. 3.703.304(2).2: hc = 0,467·(Q/B)^(2/3) en cajones"
+   ],
+   "pdf_pages": [
+    723,
+    726,
+    734
+   ],
+   "valid": "satisfactorio para He > 0,75·D (3.703.304(2))"
+  }
  }
 }

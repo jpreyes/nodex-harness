@@ -66,7 +66,12 @@ function human(cmd, out) {
         console.log(`IDF ${t.station} (${t.unit}):  ${"t".padStart(7)} ${t.T.map((T) => `T=${T}`.padStart(9)).join("")}`);
         for (const r of t.rows) console.log(`${" ".repeat(24)}${(r.t_min < 60 ? `${r.t_min} min` : `${r.t_min / 60} h`).padStart(7)} ${t.T.map((T) => r.i[T].toFixed(2).padStart(9)).join("")}`);
       }
+      if (out.result.checks?.length) {
+        console.log("verificaciones:");
+        for (const c of out.result.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.label.padEnd(52)} ${fmt(c.value).padStart(8)} ${c.ok ? "≤" : ">"} ${c.limit} ${c.unit}   [${c.source}]`);
+      }
       for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
+      if (out.result.compliant != null) console.log(`cumple: ${out.result.compliant ? "sí" : "no"}`);
       if (out.result.quality) console.log(`calidad: ${out.result.quality}`);
       for (const f of out.result.files ?? []) console.log(`archivo: ${f.file} (${f.role})`);
       console.log(`run ${out.runId} — ${out.manifestPath}`);

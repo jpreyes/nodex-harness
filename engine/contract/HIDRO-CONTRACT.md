@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.5.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.6.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.5.0",
+  "contractVersion": "0.6.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -91,8 +91,9 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `stations` | 0.4.0 | Ver §4.4 | Estaciones pluviométricas y fluviométricas DGA más cercanas al sitio, con distancia, período y años de registro |
 | `streamflow` | 0.4.0 | Ver §4.5 | Caudales máximos medios diarios de una estación fluviométrica DGA: serie por año hidrológico y análisis de frecuencia |
 | `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), con Tc por las cuatro fórmulas y los métodos DGA como contraste |
+| `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
 
-Ops planificadas, todavía fuera del contrato: `culvert` (alcantarilla), `bridge` (puente y socavación) y `report` (memoria DOCX).
+Ops planificadas, todavía fuera del contrato: `bridge` (puente y socavación) y `report` (memoria DOCX).
 
 ### 4.1 `watershed`
 
@@ -237,6 +238,54 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 
 **Validación:** el hidrograma sintético reproduce los ejemplos de la DGA (1995): Pocuro en el Sifón −2 % y Chillán en Esperanza +4 % en el caudal peak, con CN y Pe exactos. También reproduce los parámetros del informe S17 (tp, tB y qp con diferencias bajo 1 %). Verni-King y DGA-AC dan el Q10 de Manflas en Vertedero de la Tabla 3.32 (2,2 m³/s).
 
+### 4.7 `culvert`
+
+```json
+"adopted": { "design_flow": { "runId": "…", "justification": "…" } },
+"inputs": {
+  "return_period": { "culvertClass": "large" },
+  "culvert": {
+    "shape": "box", "code": 7, "D_m": 1.5, "B_m": 2.0, "barrels": 1,
+    "length_m": 18, "slope": 0.02,
+    "material": "concrete", "entrance": "box_wings_30_75_square",
+    "stream": "natural", "sapAboveInvert_m": 2.6, "embankment_m": 4,
+    "soil": "grava", "flowRegime": "intermittent",
+    "tailwater": { "channel": { "section": [{ "s": 0, "z": 2 }, { "s": 0, "z": 0 }, { "s": 3, "z": 0 }, { "s": 3, "z": 2 }], "n": 0.035, "slope": 0.005 } },
+    "Q": { "design": 6.0, "verification": 8.5 }
+  }
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `shape`, `code` | `circular` o `box`, y el código de entrada de la Lámina 3.703.303.A (1–10), que fija el polinomio de control de entrada |
+| `D_m`, `B_m`, `barrels` | Diámetro o altura interior, ancho del cajón y número de conductos idénticos |
+| `material` o `n` | Rugosidad de Manning (Tabla 3.703.304.B) |
+| `entrance` o `Ke` | Pérdida de entrada para control de salida (Tabla 3.703.304.A) |
+| `stream` | `natural` (por defecto) o `canal`: cambia el He máximo |
+| `sapAboveInvert_m` | Cota del borde exterior del SAP sobre el radier de entrada. He nunca supera SAP − 0,30 m |
+| `soil`, `flowRegime` | Terreno a la salida y flujo `intermittent`/`permanent`, para la velocidad máxima de la Tabla 3.703.301.B |
+| `tailwater` | `{ "depth_m" }`, o `{ "channel": { section, n, slope } }` (altura normal con el Manning de koi-flow). Sin dato: salida libre |
+| `localRoad` | `true` en caminos locales o de desarrollo (diámetro mínimo 0,8 m, o 1 m si mide más de 10 m) |
+| `embankment_m` | Altura de terraplén, para la clase de alcantarilla (terraplén ≥ 10 m cuenta como sección mayor) |
+| `Q` | Caudales a mano, solo si no hay `adopted.design_flow` |
+
+- **Caudales:** de la corrida `design_flow` adoptada en `adopted.design_flow` (se comprueban sus hashes): `q_design_T<T>` para el T de diseño y de verificación que da la Tabla 3.702.2.B a la estructura y a `return_period.culvertClass`.
+- **Hidráulica** (MC-V3 3.703.3, tomado de HDS-5):
+  - **Control de entrada:** polinomios de la FHWA de la Tabla 3.703.303.A (ec. 3.703.303(1).1). Valen para He/D entre 0,5 y 3 (`inlet_poly_outside_range`).
+  - **Control de salida:** ecs. 3.703.304(1).1 y 3.703.304(2).1, con H1 = TW si TW ≥ D y, si no, máx(TW, (hc + D)/2). El método es aproximado bajo He = 0,75·D (`outlet_approx_low_headwater`).
+  - He es el mayor de los dos; el control es el que lo da. La velocidad de salida usa la altura normal (control de entrada) o el área a la salida (control de salida), según 3.703.301(4).
+- **Verificaciones** (`result.checks`, cada una con valor, límite y fuente):
+  - `he_design` y `he_verification`: Tabla 3.703.301.A (cauce natural D o H + 0,3 m en diseño y + 0,6 m en verificación; canal D o H), con tope en SAP − 0,30 m.
+  - `v_out`: Tabla 3.703.301.B. Si se excede, la salida requiere tratamiento especial (3.703.302).
+  - `min_size`: 3.703.204(1).
+  - `culvert_class`: que la clase usada para elegir T coincida con la sección útil (más o menos de 1,75 m²) o con un terraplén de 10 m o más.
+- `result.compliant` es `true` solo si todas las verificaciones cumplen. `result.cases` trae, por caudal, He de cada control, el control que gobierna, hc, altura normal, TW y velocidades. `result.tables.performance` es la curva de descarga He–Q.
+- **Valores:** `q_<caso>`, `he_<caso>`, `he_inlet_<caso>`, `he_outlet_<caso>`, `he_max_<caso>`, `v_out_<caso>`, `hc_<caso>` con `<caso>` = `design` o `verification`.
+- **Alertas:** `flows_manual`, `no_verification_flow`, `tailwater_free`, `sap_unknown`, `soil_unknown`, `canal_verification_limit`, `span_over_6m` (luz mayor que 6 m: revancha como puentes), `inlet_poly_outside_range`, `outlet_approx_low_headwater`.
+
+**Validación:** el polinomio se comprueba a mano. El control de entrada coincide dentro de 2 % con la otra formulación de la FHWA (ecuaciones de nomograma de HDS-5, Apéndice A) en tubos de hormigón, metal corrugado con muro y cajón con alas a 90°. El control de salida y la altura crítica se comprueban con sus expresiones cerradas. HY-8 usa los mismos polinomios de la FHWA para el control de entrada; **todavía no hay un caso corrido en HY-8 para contrastar el control de salida**.
+
 ## 5. Respuesta de `run`
 
 ```json
@@ -284,6 +333,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.6.0** (2026-12-01): op `culvert` (HDS-5 según MC-V3 3.703.3, verificaciones de He, velocidad, diámetro mínimo y clase; caudales desde una corrida `design_flow` adoptada). Tablas de 3.703 en `engine/data/mc-v3-2019.json`.
 - **0.5.0** (2026-12-01): op `design_flow` (Tc, Racional, hidrograma unitario sintético Linsley, contraste Verni-King y DGA-AC; cuenca desde una corrida adoptada).
 - **0.4.0** (2026-12-01): ops `stations` y `streamflow`; `rainfall.dgaStation`; descarga automática de datos DGA (CR2 + Explorador).
 - **0.3.0** (2026-12-01): ops `return_period` y `rainfall`; `result.tables`. Tablas del MC-V3 2019 en `engine/data/`.
