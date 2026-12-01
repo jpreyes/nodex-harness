@@ -156,3 +156,21 @@ test("the Python worker answers in UTF-8 (accents and symbols reach the run inta
   assert.equal(out.ok, false);
   assert.match(out.error.message, /está truncada/, "the message comes from watershed.py");
 });
+
+test("a basin that shrinks when the window grows is flagged: the routing changed and the river no longer reaches the click", { skip }, async () => {
+  // surface DEMs dam valleys (road embankments, forest): with more terrain, depression filling can send the
+  // river to another spill point, and the delineation used to stop there with a small basin and no warning
+  const { d, g } = valley("--dammed");
+  const c = { ...wsCase(g, { window: { initial_km: 1, max_km: 8 } }), site: { ...g.outlet_dammed, label: "sobre la garganta" } };
+  const out = await run("watershed", writeCase(d, c));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.ok(out.result.dem.expansions >= 1);
+  const f = out.result.flags.find((x) => x.code === "window_unstable");
+  assert.ok(f, JSON.stringify(out.result.flags.map((x) => x.code)));
+  assert.match(f.message, /se achicó al ampliar la ventana/);
+  assert.equal(out.result.quality, "verify");
+  // the plain valley grows its window without the flag
+  const { d: d2, g: g2 } = valley();
+  const ok = await run("watershed", writeCase(d2, wsCase(g2, { window: { initial_km: 1, max_km: 8 } })));
+  assert.ok(!ok.result.flags.some((x) => x.code === "window_unstable"));
+});

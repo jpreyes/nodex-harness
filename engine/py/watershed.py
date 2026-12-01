@@ -43,6 +43,7 @@ GLO30_ATTRIBUTION = ("Copernicus DEM GLO-30 © DLR e.V. 2010-2014 y © Airbus De
 SMALL_KM2, TINY_KM2, COARSE_DEM_M = 2.0, 0.1, 25.0
 FLAT_SLOPE, DEPRESSION_SHARE = 0.03, 0.05
 IOU_MIN, AREA_TOL = 0.7, 0.15
+WINDOW_SHRINK = 0.95  # final basin under 95 % of a truncated one: the routing changed with the window
 
 
 class InputError(Exception):
@@ -594,6 +595,7 @@ def run(req):
 
     half = initial_km * 500.0
     expansions, last = 0, None
+    truncated = None  # basin at the click in the last window it touched the edge of (a lower bound of the true one)
     while True:
         bounds = bounds_list[0] if bounds_list else prov.clip(aligned_bounds(x, y, half, prov.res))
         arr, tr, meta = prov.read(crs, bounds)
@@ -610,6 +612,7 @@ def run(req):
         edge = touches_edge(m)
         if boundary is not None or not edge:
             break
+        truncated = {"area_km2": float(m.sum() * rt.res ** 2 / 1e6), "window_km": round(2 * half / 1000, 3)}
         nxt = prov.clip(aligned_bounds(x, y, half * 2, prov.res))
         if half * 2 > max_km * 500.0 + 1e-6 or nxt == bounds:
             what = "del DEM del proyecto" if prov.name == "project" else f"de la ventana máxima ({max_km:g} km)"
@@ -667,6 +670,15 @@ def run(req):
                       "message": f"el cauce principal cruza {dec(tot)} km a cota constante ({where}): el DEM aplana embalses, tranques y lagos, "
                                  "y el relleno deja planas las depresiones. La pendiente equivalente (Taylor–Schwarz) se calcula sin esos tramos; "
                                  "revise si hay un embalse o tranque en el cauce, que además lamina la crecida"})
+    c1 = lambda v: f"{v:.1f}".replace(".", ",")
+    if truncated is not None and A < WINDOW_SHRINK * truncated["area_km2"]:
+        # a truncated basin can only grow with the window: if it shrank, the routing changed (depressions
+        # filled up to another spill point over flat ground) and the river no longer reaches the click
+        flags.append({"code": "window_unstable",
+                      "message": f"la cuenca se achicó al ampliar la ventana: {c1(truncated['area_km2'])} km² cortada por el borde de la ventana de "
+                                 f"{c1(truncated['window_km'])} km y {c1(A)} km² completa en la de {c1(2 * half / 1000)} km. Con más terreno el relleno "
+                                 "de depresiones cambió el ruteo y el cauce ya no pasa por el punto (DEM de superficie en terreno plano: "
+                                 "bosque, terraplenes). Dibuje la cuenca (boundary) o use un DEM del proyecto"})
     if mo["nodata_cells"]:
         flags.append({"code": "nodata_in_basin", "message": f"{mo['nodata_cells']} celdas sin dato del DEM dentro de la cuenca"})
 
