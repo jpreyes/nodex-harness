@@ -157,7 +157,7 @@ function chapterWatershed(d, r, caseData) {
   toVerify(d, r);
 }
 
-const HU_KEYS = { Q_gauge: ["Cuantil en la estación", "m³/s"], f_inst: ["Factor a caudal instantáneo", "—"], f_area: ["Factor de transposición por área", "—"], f_rain: ["Factor por lluvia", "—"], P_tc: ["Lluvia en Tc", "mm"], Pe: ["Precipitación efectiva", "mm"], tp_h: ["Retardo tp", "h"], tB_h: ["Tiempo base tB", "h"], tPeak_h: ["Tiempo al peak", "h"], tR_h: ["Duración unitaria tR", "h"], qp: ["Caudal unitario peak qp", "m³/s/mm"], N: ["Bloques de lluvia", "—"], C: ["Coeficiente de escorrentía C", "—"], i: ["Intensidad en Tc", "mm/h"], P_daily: ["Lluvia diaria", "mm"], Q10_md: ["Q10 medio diario", "m³/s"], alfa: ["Coeficiente α", "—"] };
+const HU_KEYS = { tp_over_gamma_min: ["tp/γ (Gray)", "min"], gamma: ["γ (Gray)", "—"], Q_gauge: ["Cuantil en la estación", "m³/s"], f_inst: ["Factor a caudal instantáneo", "—"], f_area: ["Factor de transposición por área", "—"], f_rain: ["Factor por lluvia", "—"], P_tc: ["Lluvia en Tc", "mm"], Pe: ["Precipitación efectiva", "mm"], tp_h: ["Retardo tp", "h"], tB_h: ["Tiempo base tB", "h"], tPeak_h: ["Tiempo al peak", "h"], tR_h: ["Duración unitaria tR", "h"], qp: ["Caudal unitario peak qp", "m³/s/mm"], N: ["Bloques de lluvia", "—"], C: ["Coeficiente de escorrentía C", "—"], i: ["Intensidad en Tc", "mm/h"], P_daily: ["Lluvia diaria", "mm"], Q10_md: ["Q10 medio diario", "m³/s"], alfa: ["Coeficiente α", "—"] };
 
 function chapterStreamflow(d, r) {
   const res = r.result, st = res.station ?? {};
@@ -186,6 +186,19 @@ function chapterDesignFlow(d, r) {
   const b = res.basin ?? {};
   d.p(`Cuenca de ${fmt(b.A, "km2")} km², cauce principal de ${fmt(b.L, "km")} km con pendiente media ${fmt(b.S, "m/m")} m/m` +
     `${b.lat != null ? `, centroide en ${fmt(b.lat, "°", 2)}° de latitud` : ""}. Períodos de retorno: ${Ts.join(" y ")} años; fuente: ${res.T?.source ?? "Tabla 3.702.2.B"}.`);
+  const pl = res.pluvial;
+  if (pl) {
+    d.p(pl.snowLine != null
+      ? `Línea de nieves a ${fmt(pl.snowLine, "m", 0)} m (${pl.how ?? "DGA 1995, Tabla 2.1"}): área pluvial ${fmt(pl.A_km2, "km2")} km² de ${fmt(pl.A_total_km2, "km2")} km² (${fmt((pl.fraction ?? 1) * 100, "%", 0)} %). Los métodos de la DGA usan el área pluvial (§2.1–2.2); la Racional del MC usa el área aportante total (3.702.5).`
+      : `Sin línea de nieves para la latitud de la cuenca: los métodos usan el área total (${pl.how ?? "DGA 1995 §2.2"}).`);
+    const am = Object.entries(pl.areaByMethod ?? {}).filter(([, x]) => x?.A_km2 != null);
+    if (am.length) {
+      const names = Object.fromEntries((res.methods ?? []).map((m) => [m.id, m.name]));
+      d.table([{ head: "Método", w: 6 }, { head: "Área que usa", w: 2.4 }, { head: "km²", w: 1.6, align: "right" }],
+        am.map(([id, x]) => [names[id] ?? id, x.area === "pluvial" ? "pluvial" : "total", fmt(x.A_km2, "km2")]),
+        { caption: "Área de la cuenca que usa cada método", source: `DGA (1995) §2.1–2.2 y Tabla 2.1; ${MC_EDITION}, 3.702.5. Corrida ${r.adopted.runId}.`, small: true });
+    }
+  }
   if (gov) d.p([`Gobierna el método `, { t: gov.name, b: true }, ` (${res.governs?.reason ?? gov.range}; ${gov.source})${gov.zone ? `, zona ${gov.zone} ${gov.zoneNote ? `(${gov.zoneNote})` : ""}` : ""}.`]);
   if (gov?.id === "gauge") {
     const g = gov.station ?? {};
@@ -202,7 +215,7 @@ function chapterDesignFlow(d, r) {
     d.table([{ head: "Método", w: 3.6 }, { head: "Aplica", w: 1.2 }, { head: "Alcance en esta cuenca", w: 7.2 }],
       scope.map((m) => [m.name, m.applies ? (Object.keys(m.outT ?? {}).length ? "en parte" : "sí") : { t: "no", b: true },
         [...(m.reasons ?? []), ...Object.values(m.outT ?? {}), ...(m.notes ?? [])].join(". ") || "dentro del alcance"]),
-      { caption: "Alcance de cada método para la cuenca", source: `${MC_EDITION}, 3.702.3, 3.702.5, 3.702.6 y 3.702.7; DGA (1995) §1, §3.1.1, §3.1.2, §3.2.1 y §3.2.4. Corrida ${r.adopted.runId}.`, small: true });
+      { caption: "Alcance de cada método para la cuenca", source: `${MC_EDITION}, 3.702.3, 3.702.5, 3.702.6, 3.702.7 y 3.702.8; DGA (1995) §1, §3.1.1, §3.1.2, §3.1.3, §3.2.1, §3.2.2 y §3.2.4. Corrida ${r.adopted.runId}.`, small: true });
   }
 
   d.h(2, "Tiempo de concentración");
@@ -223,6 +236,15 @@ function chapterDesignFlow(d, r) {
     rows.push([{ t: "Caudal peak", b: true }, "m³/s", ...Ts.map((T) => ({ t: fmt(gov.values[T]?.Q, "m3/s"), b: true }))]);
     d.table([{ head: "Magnitud", w: 4.5 }, { head: "Unidad", w: 1.6 }, ...Ts.map((T) => ({ head: `T = ${T} años`, w: 2, align: "right" }))], rows,
       { caption: `${gov.name}: valores por período de retorno`, source: `${gov.source}. Corrida ${r.adopted.runId}.` });
+  }
+
+  const reg = (res.methods ?? []).find((m) => m.id === "regional");
+  if (reg?.stations?.length) {
+    d.h(2, "Transposición regional");
+    d.p(`${reg.name}: ${reg.source}. ${reg.homogeneity ? `Homogeneidad declarada por el ingeniero: ${reg.homogeneity}.` : "La homogeneidad de la región (3.702.8) no está declarada: es decisión del ingeniero."}`);
+    d.table([{ head: "Estación", w: 4 }, { head: "Área km²", w: 1.4, align: "right" }, { head: "Años", w: 1, align: "right" }, { head: "Factor inst.", w: 1.3, align: "right" }, { head: "Factor área", w: 1.3, align: "right" }, { head: "Peso", w: 1.1, align: "right" }, ...Ts.map((T) => ({ head: `Q T=${T}`, w: 1.4, align: "right" }))],
+      reg.stations.map((st) => [st.name ?? st.code ?? "—", fmt(st.area_km2, "km2"), st.years != null ? String(st.years) : "—", fmt(st.f_inst, "-", 2), fmt(st.f_area, "-", 3), fmt(st.weight, "-", 3), ...Ts.map((T) => fmt(st.Q?.[T], "m3/s"))]),
+      { caption: "Estaciones de la transposición regional", source: `Corrida ${r.adopted.runId}.`, small: true });
   }
 
   d.h(2, "Caudales de diseño");
