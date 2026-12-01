@@ -79,7 +79,7 @@ test("design_flow cuts the basin at the snow line: DGA methods and the synthetic
   assert.ok(near(val(out, "tc_dga"), tcP, 1e-12));
   const hu = out.result.methods.find((m) => m.id === "hu_linsley");
   assert.equal(hu.area, "pluvial"); assert.equal(hu.role, "governs");
-  const ref = huPeak({ zone: "I", A: Ap, tc_h: tcP / 60, P: hu.values[100].P_tc, CN: cnDga(32.9), basin: { L: pb.L, Lg: pb.Lg, S: pb.S } });
+  const ref = huPeak({ zone: "I", A: Ap, tc_h: tcP / 60, P: hu.values[100].P_tc, CN: cnDga(32.9), basin: { L: pb.L, Lg: pb.Lg, S: 0.3 } }); // DGA §2.1: mean slope of the (pluvial) basin
   assert.ok(near(val(out, "q_design_T100"), ref.Qp, 1e-12));
   const gray = out.result.methods.find((m) => m.id === "hu_gray");
   assert.equal(gray.role, "contrast");
