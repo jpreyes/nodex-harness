@@ -10,6 +10,12 @@ import { culvertFlow, heMax, fullArea, INLET_CODES } from "../hydraulics/culvert
 import { importKoi } from "../koi.js";
 
 const CT = MC.culverts;
+const OUTLET_METHOD = {
+  full: "ecs. 3.703.304(1).1 y 3.703.304(2).1 (conducto lleno a la salida)",
+  approx: "ecs. 3.703.304(1).1 y 3.703.304(2).1, método aproximado (mayor que el perfil en el conducto y con He ≥ 0,75·D)",
+  profile: "balance de energía con el perfil del agua en el conducto (HDS-5 §3.2; 3.703.304(2) bajo 0,75·D)",
+  profile_critical_inlet: "balance de energía con el perfil del agua en el conducto: altura crítica a la entrada + Ke·V²/2g (HDS-5 §3.2, convención HY-8/HEC-RAS)",
+};
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => Number.isFinite(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
@@ -101,7 +107,7 @@ export default {
       const r = culvertFlow({ ...c, TW: tw.TW }, Q);
       const lim = heMax({ shape: c.shape, D: c.D, stream, check: kind, sapAboveInvert: w.sapAboveInvert_m });
       if (!r.inletInRange) flag("inlet_poly_outside_range", `${kind}: He/D por control de entrada = ${r.HeD.toFixed(2)}, fuera de 0,5–3 donde valen los polinomios de la Tabla 3.703.303.A`);
-      if (r.outletApprox) flag("outlet_approx_low_headwater", `${kind}: control de salida con He < 0,75·D; el método aproximado de 3.703.304(2) pierde precisión`);
+      if (r.control === "outlet" && r.outletMethod === "profile_critical_inlet") flag("outlet_critical_inlet", `${kind}: conducto de pendiente fuerte con salida libre; el control de salida (altura crítica a la entrada + pérdida de entrada Ke·V²/2g, convención de HY-8 y HEC-RAS) supera al de entrada. HDS-5 lo clasifica como control de entrada: el He adoptado queda del lado seguro`);
       cases.push({ kind, T: kind === "design" ? flows.T.T_design : flows.T.T_verification, ...r, tailwater: tw, heMax: lim });
       check(`he_${kind}`, `He con el caudal de ${kind === "design" ? "diseño" : "verificación"} (T = ${kind === "design" ? flows.T.T_design : flows.T.T_verification})`,
         r.He <= lim.value + 1e-9, r.He, lim.value, "m", `${MC_EDITION}, Tabla 3.703.301.A y 3.703.301(2)`, `${lim.rule}; gobierna ${lim.governedBy}`);
@@ -141,10 +147,10 @@ export default {
       values.push(
         v(`q_${x.kind}`, `Caudal de ${s} (T = ${x.T})`, x.Q, "m3/s", flows.source.runId ? `corrida design_flow ${flows.source.runId}` : "dado en el caso"),
         v(`he_${x.kind}`, `Carga a la entrada (He), ${s}`, x.He, "m", `máximo entre control de entrada y de salida; gobierna ${x.control === "inlet" ? "entrada" : "salida"}`),
-        v(`he_inlet_${x.kind}`, `He por control de entrada, ${s}`, x.HeInlet, "m", `ec. 3.703.303(1).1, código ${c.code}`),
-        v(`he_outlet_${x.kind}`, `He por control de salida, ${s}`, x.HeOutlet, "m", "ecs. 3.703.304(1).1 y 3.703.304(2).1"),
+        v(`he_inlet_${x.kind}`, `He por control de entrada, ${s}`, x.HeInlet, "m", `ec. 3.703.303(1).1, código ${c.code}${String(c.code) === "5" ? " (término de pendiente +0,7·i, entrada biselada, HDS-5 App. A)" : ""}`),
+        v(`he_outlet_${x.kind}`, `He por control de salida, ${s}`, x.HeOutlet, "m", OUTLET_METHOD[x.outletMethod]),
         v(`he_max_${x.kind}`, `He máximo admisible, ${s}`, x.heMax.value, "m", `${x.heMax.rule}; gobierna ${x.heMax.governedBy}`),
-        v(`v_out_${x.kind}`, `Velocidad de salida, ${s}`, x.Vout, "m/s", x.control === "inlet" ? "Manning a altura normal en el conducto (ec. 3.703.301(4).1)" : "Q / área de escurrimiento a la salida (3.703.301(4))"),
+        v(`v_out_${x.kind}`, `Velocidad de salida, ${s}`, x.Vout, "m/s", x.control === "inlet" || (x.steep && x.TW < c.D) ? "Manning a altura normal en el conducto (ec. 3.703.301(4).1)" : "Q / área de escurrimiento a la salida (3.703.301(4))"),
         v(`hc_${x.kind}`, `Altura crítica en el conducto, ${s}`, x.hc, "m", c.shape === "box" ? "ec. 3.703.304(2).2" : "A³/T = Q²/g"),
       );
     }
