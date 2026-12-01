@@ -8,6 +8,7 @@ import { returnPeriods } from "../mc/return-period.js";
 import { MC, MC_EDITION } from "../mc/tables.js";
 import { culvertFlow, heMax, fullArea, INLET_CODES } from "../hydraulics/culvert.js";
 import { importKoi } from "../koi.js";
+import { culvertFromReach } from "../reach/reach.js";
 
 const CT = MC.culverts;
 const OUTLET_METHOD = {
@@ -20,7 +21,7 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => Number.isFinite(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
 
-function checkInputs(w) {
+export function checkInputs(w) {
   const e = [];
   if (!isObj(w)) return ['inputs.culvert is required: { shape, code, D_m, length_m, slope, ... }'];
   if (!["circular", "box"].includes(w.shape)) e.push('shape: "circular" or "box"');
@@ -82,11 +83,14 @@ export default {
 
   /** @param {{ caseData: any, casePath: string }} ctx */
   async run({ caseData, casePath }) {
-    const w = caseData.inputs?.culvert;
+    // with fromReach the inlet invert and the tailwater section come from inputs.reach (§4.11)
+    const fr = culvertFromReach(caseData);
+    if (fr.errors.length) reject(fr.errors);
+    const w = fr.w;
     const errs = checkInputs(w);
     if (errs.length) reject(errs);
     if (caseData.structure.type !== "culvert") reject([`structure.type is "${caseData.structure.type}"; the culvert op checks culverts`]);
-    const flags = [];
+    const flags = [...fr.flags];
     const flag = (code, message) => { if (!flags.some((f) => f.code === code)) flags.push({ code, message }); };
     const flows = flowsOf(caseData, casePath, w, flag);
 
@@ -108,7 +112,9 @@ export default {
       const lim = heMax({ shape: c.shape, D: c.D, stream, check: kind, sapAboveInvert: w.sapAboveInvert_m });
       if (!r.inletInRange) flag("inlet_poly_outside_range", `${kind}: He/D por control de entrada = ${r.HeD.toFixed(2)}, fuera de 0,5–3 donde valen los polinomios de la Tabla 3.703.303.A`);
       if (r.control === "outlet" && r.outletMethod === "profile_critical_inlet") flag("outlet_critical_inlet", `${kind}: conducto de pendiente fuerte con salida libre; el control de salida (altura crítica a la entrada + pérdida de entrada Ke·V²/2g, convención de HY-8 y HEC-RAS) supera al de entrada. HDS-5 lo clasifica como control de entrada: el He adoptado queda del lado seguro`);
-      cases.push({ kind, T: kind === "design" ? flows.T.T_design : flows.T.T_verification, ...r, tailwater: tw, heMax: lim });
+      const inv = fr.reach?.invert_m;
+      const elev = num(inv) ? { invertIn_m: inv, invertOut_m: inv - c.S * c.L, hwElev: inv + r.He, twElev: inv - c.S * c.L + tw.TW } : {};
+      cases.push({ kind, T: kind === "design" ? flows.T.T_design : flows.T.T_verification, ...r, tailwater: tw, heMax: lim, ...elev });
       check(`he_${kind}`, `He con el caudal de ${kind === "design" ? "diseño" : "verificación"} (T = ${kind === "design" ? flows.T.T_design : flows.T.T_verification})`,
         r.He <= lim.value + 1e-9, r.He, lim.value, "m", `${MC_EDITION}, Tabla 3.703.301.A y 3.703.301(2)`, `${lim.rule}; gobierna ${lim.governedBy}`);
     }
@@ -151,6 +157,7 @@ export default {
         v(`he_outlet_${x.kind}`, `He por control de salida, ${s}`, x.HeOutlet, "m", OUTLET_METHOD[x.outletMethod]),
         v(`he_max_${x.kind}`, `He máximo admisible, ${s}`, x.heMax.value, "m", `${x.heMax.rule}; gobierna ${x.heMax.governedBy}`),
         v(`v_out_${x.kind}`, `Velocidad de salida, ${s}`, x.Vout, "m/s", x.control === "inlet" || (x.steep && x.TW < c.D) ? "Manning a altura normal en el conducto (ec. 3.703.301(4).1)" : "Q / área de escurrimiento a la salida (3.703.301(4))"),
+        ...(num(x.hwElev) ? [v(`hw_elev_${x.kind}`, `Cota del agua a la entrada, ${s}`, x.hwElev, "m", `radier de entrada (${x.invertIn_m.toFixed(2)} m, fondo del tramo en la estación ${fr.reach.station} m) + He`)] : []),
         v(`hc_${x.kind}`, `Altura crítica en el conducto, ${s}`, x.hc, "m", c.shape === "box" ? "ec. 3.703.304(2).2" : "A³/T = Q²/g"),
       );
     }
@@ -172,7 +179,7 @@ export default {
       checks,
       values,
       warnings: [...fails.map((x) => `NO CUMPLE — ${x.label}: ${x.value.toFixed(3)} ${x.unit}, se exige ${x.cmp} ${x.limit} ${x.unit}${x.note ? ` (${x.note})` : ""}`), ...flags.map((f) => f.message)],
-      culvert: { ...used, code_label: INLET_CODES[String(c.code)].label, area_barrel_m2: areaBarrel, area_total_m2: totalArea },
+      culvert: { ...used, ...(fr.reach ? { fromReach: fr.reach } : {}), code_label: INLET_CODES[String(c.code)].label, area_barrel_m2: areaBarrel, area_total_m2: totalArea },
       cases,
       tables: { performance: { unit: { Q: "m3/s", He: "m" }, rows: curve, note: "curva de descarga: He por el control que gobierna; con la altura de salida dada, o salida libre" } },
     };

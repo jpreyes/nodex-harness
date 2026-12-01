@@ -8,6 +8,7 @@ import { readRun, defaultStore } from "../run-store.js";
 import { returnPeriods } from "../mc/return-period.js";
 import { MC, MC_EDITION } from "../mc/tables.js";
 import { importKoi } from "../koi.js";
+import { bridgeFromReach } from "../reach/reach.js";
 import { strips, generalScour, pierScourCircular, pierK, abutmentScour, criticalVelocity } from "../hydraulics/scour.js";
 
 const RP = MC.return_periods;
@@ -46,7 +47,7 @@ const okDeck = (d) => Array.isArray(d) && d.length >= 2 && d.every((p, i) => isO
 const okPiers = (p) => p == null || (Array.isArray(p) && p.every((x) => num(x.s) && num(x.width_m) && x.width_m > 0));
 const okSide = (x) => x == null || (isObj(x) && num(x.s) && num(x.elev));
 
-function checkInputs(w) {
+export function checkInputs(w) {
   const e = [];
   if (!isObj(w)) return ["inputs.bridge is required: { sections, lowChord_m, deckTop_m, bed, ... }"];
   if (!Array.isArray(w.sections) || w.sections.length < 2) e.push("sections: at least 2 cross sections [{ station, pts: [{s,z}], bridge? }], stations increasing downstream");
@@ -196,10 +197,13 @@ export default {
   /** @param {{ caseData: any, casePath: string }} ctx */
   async run({ caseData, casePath }) {
     if (caseData.structure.type !== "bridge") reject([`structure.type is "${caseData.structure.type}"; the bridge op checks bridges`]);
-    const w = caseData.inputs?.bridge;
+    // with fromReach the sections come from inputs.reach (§4.11), converted here so the case has one source
+    const fr = bridgeFromReach(caseData);
+    if (fr.errors.length) reject(fr.errors);
+    const w = fr.w;
     const errs = checkInputs(w);
     if (errs.length) reject(errs);
-    const flags = [];
+    const flags = [...fr.flags];
     const flag = (code, message) => { if (!flags.some((f) => f.code === code)) flags.push({ code, message }); };
     const flows = flowsOf(caseData, casePath, w, flag);
     const { ejeRemanso } = await importKoi("js/koi/hidraulica/remanso.js");
@@ -292,7 +296,7 @@ export default {
       const split = at.reparto ? at.reparto.filter((x) => x.A > 0).map((x) => ({ zone: zoneOf(x), ...(num(x.desde) ? { from: x.desde } : {}), ...(num(x.hasta) ? { to: x.hasta } : {}), n: x.n, A: x.A, Q: x.Q, V: x.V })) : null;
       cases.push({ kind, T, Q, wse, energy: at.E, velocity: at.V, froude: at.Fr, alpha: at.alfa, split, depth: wse - zInv, regime: pr.regimen, pressure: pr.regimen !== "libre" ? pr : null,
         freeboard, tailwater: prof.perfil[prof.perfil.length - 1].WSE, ...(others.length ? { otherBridges } : {}),
-        profile: prof.perfil.map((p) => ({ station: p.station, name: p.nombre, wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr })),
+        profile: prof.perfil.map((p, i) => ({ station: p.station, name: p.nombre, bed: zMin(secs[i].pts), wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr })),
         strips: gen.map((g) => ({ s0: +g.s0.toFixed(2), s1: +g.s1.toFixed(2), h: g.h, q: g.q, zBed: g.zBed, sLL: g.sLL, sNeill: g.sNeill })),
         generalMaxLL: Math.max(...gen.map((g) => g.sLL)), generalMaxNeill: bed.cohesive ? null : Math.max(...gen.map((g) => g.sNeill)), piers, abutments: abut });
     }
@@ -300,7 +304,8 @@ export default {
     const used = { sections: secs.length, bridgeStation: bsec.station, n: w.n, ...(bsec.n != null ? { nBridge: bsec.n } : {}), lowChord_m: lowChord, deckTop_m: deckTop,
       ...(geo.opening ? { opening: geo.opening.map(([a, b]) => [+a.toFixed(3), +b.toFixed(3)]) } : {}), piers: (w.piers ?? []).length,
       ...(others.length ? { otherBridges: others.map((o) => ({ name: o.name, station: o.station, lowChord_m: o.lowChord_m, deckTop_m: o.deckTop_m })) } : {}),
-      downstream: num(w.downstream?.wse_m) ? { wse_m: w.downstream.wse_m } : { slope: num(w.downstream?.slope) ? w.downstream.slope : Math.max(1e-4, bedSlope) }, bed, flows: flows.source };
+      downstream: num(w.downstream?.wse_m) ? { wse_m: w.downstream.wse_m } : { slope: num(w.downstream?.slope) ? w.downstream.slope : Math.max(1e-4, bedSlope) }, bed, flows: flows.source,
+      ...(fr.reach ? { fromReach: fr.reach } : {}) };
     const banksAll = secs.every((s) => okBanks(s.banks));
     const assumptions = ["flujo permanente 1D, paso estándar con pérdidas por contracción y expansión (koi-flow remanso.js)",
       composite || banksAll ? "conducción subdividida en los bordes del cauce de cada sección y en cada cambio de n, con coeficiente α, como el 1D de HEC-RAS" : "un solo n por sección",

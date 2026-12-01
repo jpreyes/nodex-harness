@@ -13,6 +13,7 @@ import { MC_EDITION } from "../mc/tables.js";
 import { KOI_PINNED_COMMIT } from "../koi.js";
 import { Docx } from "../report/docx.js";
 import { basinMap } from "../report/map-png.js";
+import { hydraulicReach } from "../reach/reach.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
@@ -28,8 +29,9 @@ const DEPENDS = {
   watershed: (c) => ({ site: c.site, w: c.inputs?.watershed }),
   streamflow: (c) => ({ s: c.structure, w: c.inputs?.streamflow }),
   design_flow: (c) => ({ s: c.structure, d: c.inputs?.design_flow, r: c.inputs?.rainfall, rp: c.inputs?.return_period }),
-  culvert: (c) => ({ s: c.structure, w: c.inputs?.culvert, rp: c.inputs?.return_period }),
-  bridge: (c) => ({ s: c.structure, w: c.inputs?.bridge }),
+  // with fromReach the sections live in inputs.reach: what the hydraulics read from it counts too (not the map lines)
+  culvert: (c) => ({ s: c.structure, w: c.inputs?.culvert, rp: c.inputs?.return_period, ...(c.inputs?.culvert?.fromReach ? { reach: hydraulicReach(c.inputs?.reach) } : {}) }),
+  bridge: (c) => ({ s: c.structure, w: c.inputs?.bridge, ...(c.inputs?.bridge?.fromReach ? { reach: hydraulicReach(c.inputs?.reach) } : {}) }),
 };
 
 // ------------------------------------------------------------------ number formatting (es-CL)
@@ -310,7 +312,14 @@ function chapterBridge(d, r) {
     ["Lecho", w.bed?.cohesive ? `cohesivo, γs = ${fmt(w.bed.gammaS, "-", 2)} t/m³` : `D50 = ${fmt(w.bed?.D50_mm, "mm")} mm${w.bed?.D84_mm ? `, D84 = ${fmt(w.bed.D84_mm, "mm")} mm` : ""}`],
     ["Borde aguas abajo", w.downstream?.wse_m != null ? `nivel ${fmtU(w.downstream.wse_m, "m")}` : w.downstream?.slope != null ? `altura normal con pendiente ${fmt(w.downstream.slope, "m/m")} m/m` : "altura normal con la pendiente media del lecho"],
   ], { caption: "Datos del puente", source: `Insumos de la corrida ${r.adopted.runId} (Anexo B).` });
-  if (Array.isArray(w.sections)) {
+  const fromReach = b.fromReach?.sections;
+  if (Array.isArray(fromReach)) {
+    const SRC = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", hecras: "modelo HEC-RAS", manual: "ingresada a mano" };
+    d.table([{ head: "Estación m", w: 1.3, align: "right" }, { head: "Sección", w: 1.8 }, { head: "Cota mínima m", w: 1.5, align: "right" }, { head: "Puntos", w: 0.9, align: "right" }, { head: "Bordes del cauce m", w: 1.9 }, { head: "Geometría", w: 2.4 }],
+      fromReach.map((s) => [fmt(s.station, "m", 1), s.id === b.fromReach.bridgeSection ? `${s.id} (puente)` : s.name ?? s.id, fmt(s.zmin, "m"), String(s.points), s.banks ? `${fmt(s.banks[0], "m", 1)} – ${fmt(s.banks[1], "m", 1)}` : "—",
+        `${SRC[s.source] ?? s.source ?? "—"}${s.provenance?.runId ? `, corrida ${s.provenance.runId}` : s.provenance?.file ? `, ${s.provenance.file}` : ""}`]),
+      { caption: "Secciones del tramo dibujado en el mapa (inputs.reach), con la procedencia de su geometría", source: `Corrida ${r.adopted.runId}.`, small: true });
+  } else if (Array.isArray(w.sections)) {
     d.table([{ head: "Estación m", w: 1.4, align: "right" }, { head: "Nombre", w: 2.2 }, { head: "Cota mínima m", w: 1.6, align: "right" }, { head: "Puntos", w: 1, align: "right" }, { head: "Bordes del cauce m", w: 2.2 }],
       [...w.sections].sort((a, c) => a.station - c.station).map((s, i) => [fmt(s.station, "m", 1), s.bridge ? "puente" : s.name ?? `sección ${i + 1}`, fmt(Math.min(...s.pts.map((p) => p.z)), "m"), String(s.pts.length), s.banks ? `${fmt(s.banks[0], "m", 1)} – ${fmt(s.banks[1], "m", 1)}` : "—"]),
       { caption: "Secciones transversales del tramo (estación creciente hacia aguas abajo)", source: `Corrida ${r.adopted.runId}.`, small: true });
@@ -392,7 +401,7 @@ function flatten(obj, prefix = "", out = []) {
   else out.push([prefix, raw(obj)]);
   return out;
 }
-const INPUT_KEYS = { watershed: ["site", "inputs.watershed"], streamflow: ["inputs.streamflow"], design_flow: ["inputs.design_flow", "inputs.rainfall", "inputs.return_period"], culvert: ["inputs.culvert", "inputs.return_period"], bridge: ["inputs.bridge"] };
+const INPUT_KEYS = { watershed: ["site", "inputs.watershed"], streamflow: ["inputs.streamflow"], design_flow: ["inputs.design_flow", "inputs.rainfall", "inputs.return_period"], culvert: ["inputs.culvert", "inputs.return_period", "inputs.reach"], bridge: ["inputs.bridge", "inputs.reach"] };
 
 function annexes(d, runs) {
   d.hPlain(1, "Anexo A. Valores con su trazabilidad", { pageBreak: true });
@@ -414,7 +423,10 @@ function annexes(d, runs) {
     const ups = { design_flow: ["watershed", "streamflow"], culvert: ["design_flow"], bridge: ["design_flow"] }[s.key] ?? [];
     for (const up of ups) if (r.snapshot.adopted?.[up]?.runId) rows.push([`adopted.${up}.runId`, r.snapshot.adopted[up].runId]);
     for (const path of INPUT_KEYS[s.key]) {
-      const v = path.split(".").reduce((o, k) => o?.[k], r.snapshot);
+      if (path === "inputs.reach" && !r.snapshot?.inputs?.[s.key]?.fromReach) continue;
+      let v = path.split(".").reduce((o, k) => o?.[k], r.snapshot);
+      // the map lines of the reach are summarized: the hydraulics read the stations and the points
+      if (path === "inputs.reach" && v) v = { ...v, axis: `${v.axis?.length ?? 0} vértices (WGS84)`, sections: (v.sections ?? []).map(({ line, ...x }) => x) };
       if (v != null) flatten(v, path, rows);
     }
     d.table([{ head: "Insumo", w: 5 }, { head: "Valor", w: 7 }], rows, { caption: `${s.title}: insumos de la corrida ${r.adopted.runId}`, small: true });
