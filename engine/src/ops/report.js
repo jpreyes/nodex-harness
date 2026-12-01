@@ -275,7 +275,7 @@ function chapterBridge(d, r) {
     ["Largo del tablero", w.deckLength_m != null ? fmtU(w.deckLength_m, "m") : "—"], ["n de Manning", nText],
     ["Pilas", String((w.piers ?? []).length)], ["Estribos", (w.abutments ?? []).map((a) => (a.side === "left" ? "izquierdo" : "derecho")).join(" y ") || "—"],
     ["Lecho", w.bed?.cohesive ? `cohesivo, γs = ${fmt(w.bed.gammaS, "-", 2)} t/m³` : `D50 = ${fmt(w.bed?.D50_mm, "mm")} mm${w.bed?.D84_mm ? `, D84 = ${fmt(w.bed.D84_mm, "mm")} mm` : ""}`],
-    ["Borde aguas abajo", w.downstream?.wse_m != null ? `nivel ${fmtU(w.downstream.wse_m, "m")}` : "altura normal con la pendiente media del lecho"],
+    ["Borde aguas abajo", w.downstream?.wse_m != null ? `nivel ${fmtU(w.downstream.wse_m, "m")}` : w.downstream?.slope != null ? `altura normal con pendiente ${fmt(w.downstream.slope, "m/m")} m/m` : "altura normal con la pendiente media del lecho"],
   ], { caption: "Datos del puente", source: `Insumos de la corrida ${r.adopted.runId} (Anexo B).` });
   if (Array.isArray(w.sections)) {
     d.table([{ head: "Estación m", w: 1.4, align: "right" }, { head: "Nombre", w: 2.2 }, { head: "Cota mínima m", w: 1.6, align: "right" }, { head: "Puntos", w: 1, align: "right" }, { head: "Bordes del cauce m", w: 2.2 }],
