@@ -5,7 +5,7 @@
 
 import { stationOfLine } from "./geo.js";
 
-export const SOURCES = ["dem", "project_dem", "survey", "hecras", "manual"];
+export const SOURCES = ["dem", "project_dem", "survey", "terrain", "hecras", "manual"];
 export const ID_RE = /^[A-Za-z0-9_.+-]{1,32}$/;
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => typeof v === "number" && Number.isFinite(v);
@@ -64,6 +64,8 @@ function provenanceFlags(secs) {
   if (layout.length) flags.push({ code: "sections_surface_dem", message: `secciones ${layout.map((s) => s.id).join(", ")} cortadas de un DEM de superficie (${[...new Set(layout.map((s) => s.provenance?.dem ?? "DEM"))].join(", ")}): el DEM no ve el cauce bajo el agua ni su forma real; sirven para trazar el tramo, no para la hidráulica. Reemplácelas por levantamiento topográfico o batimetría` });
   const stale = secs.filter((s) => s.provenance?.stale);
   if (stale.length) flags.push({ code: "section_geometry_stale", message: `secciones ${stale.map((s) => s.id).join(", ")}: la línea se movió después de cortar su geometría; vuelva a cortarla` });
+  const tb = secs.filter((s) => s.source === "terrain" && s.provenance?.cad_share != null && s.provenance.cad_share < 1);
+  if (tb.length) flags.push({ code: "sections_terrain_base", message: `secciones ${tb.map((s) => `${s.id} (${Math.round(s.provenance.cad_share * 100)} % del plano)`).join(", ")}: parte del perfil viene de la base de la superficie (${[...new Set(tb.map((s) => s.provenance.base))].join(", ")}), fuera de la cobertura del plano CAD` });
   const manual = secs.filter((s) => s.source === "manual");
   if (manual.length) flags.push({ code: "sections_manual", message: `secciones ${manual.map((s) => s.id).join(", ")} con geometría ingresada o editada a mano` });
   return flags;
@@ -179,7 +181,7 @@ export function applyProfiles(caseData, run) {
   const r = next.inputs?.reach;
   if (!isObj(r) || !Array.isArray(r.sections)) throw new Error("the case has no inputs.reach");
   const applied = [], skipped = [];
-  const src = res.source === "survey" ? "survey" : res.dem?.source === "glo30" ? "dem" : "project_dem";
+  const src = res.source === "survey" ? "survey" : res.source === "terrain" ? "terrain" : res.dem?.source === "glo30" ? "dem" : "project_dem";
   for (const p of res.sections ?? []) {
     const s = r.sections.find((x) => x.id === p.id);
     if (!s) { skipped.push({ id: p.id, why: "la sección ya no existe en el caso" }); continue; }
@@ -187,7 +189,9 @@ export function applyProfiles(caseData, run) {
     if (JSON.stringify(s.line) !== JSON.stringify(p.line)) { skipped.push({ id: p.id, why: "la línea de la sección cambió después de la corrida" }); continue; }
     s.pts = p.pts;
     s.source = src;
-    s.provenance = src === "survey"
+    s.provenance = src === "terrain"
+      ? { runId: run.runId, terrainRunId: res.terrain.runId, cad: res.terrain.cad.file, cad_sha256: res.terrain.cad.sha256, dxf_sha256: res.terrain.cad.dxf_sha256, layers: res.terrain.cad.layers, method: res.terrain.cad.method, crs: res.terrain.crs, offset: res.terrain.offset, base: res.terrain.base, cell_m: res.terrain.cell_m, surface_sha256: res.terrain.surface_sha256, cad_share: p.cad_share }
+      : src === "survey"
       ? { runId: run.runId, file: res.survey.file, sha256: res.survey.sha256, crs: res.survey.crs, buffer_m: res.survey.buffer_m, points: p.n_points, max_gap_m: p.max_gap_m }
       : { runId: run.runId, dem: res.dem.name, ...(res.dem.file ? { file: res.dem.file } : {}), cell_m: res.dem.cell_m, crs: res.dem.crs, sha256: res.dem.sha256, layoutOnly: res.layoutOnly };
     if (s.banks && !(s.banks[0] >= p.pts[0].s && s.banks[1] <= p.pts[p.pts.length - 1].s)) delete s.banks;

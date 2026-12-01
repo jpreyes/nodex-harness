@@ -23,6 +23,7 @@ import bridge from "./ops/bridge.js";
 import report from "./ops/report.js";
 import exportKoi from "./ops/export-koi.js";
 import profiles from "./ops/profiles.js";
+import terrain from "./ops/terrain.js";
 
 /** koi-flow provenance for a manifest — machine-independent (no local paths). */
 function koiProvenance() {
@@ -31,7 +32,7 @@ function koiProvenance() {
 }
 
 /** @type {Map<string, { name: string, summary: string, needsCase: boolean, run: Function }>} */
-export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow, culvert, bridge, profiles, report, exportKoi].map((op) => [op.name, op]));
+export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow, culvert, bridge, terrain, profiles, report, exportKoi].map((op) => [op.name, op]));
 
 export function capabilities() {
   return {

@@ -314,7 +314,7 @@ function chapterBridge(d, r) {
   ], { caption: "Datos del puente", source: `Insumos de la corrida ${r.adopted.runId} (Anexo B).` });
   const fromReach = b.fromReach?.sections;
   if (Array.isArray(fromReach)) {
-    const SRC = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", hecras: "modelo HEC-RAS", manual: "ingresada a mano" };
+    const SRC = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", terrain: "superficie del plano CAD (fusionada)", hecras: "modelo HEC-RAS", manual: "ingresada a mano" };
     d.table([{ head: "Estación m", w: 1.3, align: "right" }, { head: "Sección", w: 1.8 }, { head: "Cota mínima m", w: 1.5, align: "right" }, { head: "Puntos", w: 0.9, align: "right" }, { head: "Bordes del cauce m", w: 1.9 }, { head: "Geometría", w: 2.4 }],
       fromReach.map((s) => [fmt(s.station, "m", 1), s.id === b.fromReach.bridgeSection ? `${s.id} (puente)` : s.name ?? s.id, fmt(s.zmin, "m"), String(s.points), s.banks ? `${fmt(s.banks[0], "m", 1)} – ${fmt(s.banks[1], "m", 1)}` : "—",
         `${SRC[s.source] ?? s.source ?? "—"}${s.provenance?.runId ? `, corrida ${s.provenance.runId}` : s.provenance?.file ? `, ${s.provenance.file}` : ""}`]),
