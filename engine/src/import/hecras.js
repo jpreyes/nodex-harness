@@ -281,6 +281,45 @@ export function toBridgeCase(geom, flow, opts = {}) {
   return { bridge: w, notes, map, profile };
 }
 
+/**
+ * A bridge case from a HEC-RAS model (what `nxh import hecras` writes): `inputs.bridge` from the
+ * geometry and, if given, the steady flow. With `base` (an existing case), only `inputs.bridge` is
+ * replaced and everything else is kept. What the import cannot fill (pier shape, abutments, bed
+ * material, road category) is listed in `todo`; what the model has and we cannot represent, in `notes`.
+ * @param {string} geomText @param {string|null} flowText
+ * @param {{ river?: string, reach?: string, profile?: string|number, bridge?: string|number, base?: any, caseTag?: string, source?: { geometry: string, flow?: string|null } }} [opts]
+ */
+export function hecrasCase(geomText, flowText, opts = {}) {
+  const geom = parseGeometry(geomText);
+  const flow = flowText ? parseFlow(flowText) : null;
+  const { bridge, notes, map, profile } = toBridgeCase(geom, flow, opts);
+  const reach = geom.reaches.find((r) => (opts.river == null || r.river === opts.river) && (opts.reach == null || r.reach === opts.reach));
+  const base = opts.base ? structuredClone(opts.base) : null;
+  const prev = base?.inputs?.bridge ?? {};
+  // engineer's data the model does not carry survive a re-import
+  for (const k of ["bed", "abutments", "skew_deg"]) if (prev[k] != null && bridge[k] == null) bridge[k] = prev[k];
+  if (Array.isArray(prev.piers) && Array.isArray(bridge.piers) && prev.piers.length === bridge.piers.length)
+    bridge.piers = bridge.piers.map((p, i) => ({ ...p, ...(prev.piers[i].shape ? { shape: prev.piers[i].shape } : {}), ...(prev.piers[i].Ks != null ? { Ks: prev.piers[i].Ks } : {}) }));
+  const c = base ?? {
+    contract: opts.caseTag ?? "hidro/0.1",
+    name: geom.title ? `Puente ${geom.title}` : "Puente (modelo HEC-RAS)",
+    structure: { type: "bridge" },
+    inputs: {},
+  };
+  c.inputs = { ...(c.inputs ?? {}), bridge };
+  const todo = [];
+  if (!c.structure?.roadCategory) todo.push("structure.roadCategory (primary/collector): fija el T de diseño y verificación del puente (Tabla 3.702.2.B)");
+  if (!bridge.bed) todo.push("inputs.bridge.bed { D50_mm, D84_mm }: lecho para la socavación");
+  if (bridge.piers?.some((p) => !p.shape)) todo.push("inputs.bridge.piers[].shape: forma de las pilas (Tabla 3.707.402.A); el modelo HEC-RAS no la trae");
+  if (!bridge.abutments) todo.push("inputs.bridge.abutments: estribos (lado, largo, tipo) para su socavación");
+  if (!c.adopted?.design_flow && !bridge.Q) todo.push("caudales: adopte una corrida design_flow o dé inputs.bridge.Q");
+  return {
+    caseData: c, notes, map, profile, todo,
+    model: { title: geom.title, river: reach?.river ?? null, reach: reach?.reach ?? null, flowTitle: flow?.title ?? null, profiles: flow?.profiles ?? [],
+      bridges: (reach?.nodes ?? []).filter((n) => n.type === "bridge").map((n) => n.rs), ...(opts.source ? { source: opts.source } : {}) },
+  };
+}
+
 /** Length of the deck across the section (weir length when the road is overtopped). */
 function deckLength(deck, pts) {
   if (!deck?.length) return undefined;

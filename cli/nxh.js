@@ -2,8 +2,10 @@
 // nxh — command runner for the hydraulic engine (HIDRO-CONTRACT §1).
 // With --json the only stdout is one JSON object; diagnostics go to stderr.
 
-import { resolve, join, dirname } from "node:path";
-import { capabilities, validate, run, runs, show, query, defaultStore } from "../engine/src/index.js";
+import { resolve, join, dirname, basename } from "node:path";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { capabilities, validate, run, runs, show, query, defaultStore, CASE_TAG } from "../engine/src/index.js";
+import { hecrasCase } from "../engine/src/import/hecras.js";
 
 const USAGE = `usage: nxh <command> [--json]
 
@@ -16,7 +18,12 @@ commands:
   runs list [--store <dir> | --case <case>]
   runs show <runId> [--store <dir> | --case <case>]
   query <runId> <valueId> [--store <dir> | --case <case>]
-                                     read one cited value from a stored run, no re-run`;
+                                     read one cited value from a stored run, no re-run
+  import hecras <geometry.gNN> [--flow <f.fNN>] [--bridge <river station>] [--profile <name>]
+                [--river <name>] [--reach <name>] [--out <case.hidro.json>]
+                                     inputs.bridge from a HEC-RAS text model; with --out writes the
+                                     case (an existing one keeps everything but inputs.bridge),
+                                     without it prints the case`;
 
 /** @param {string[]} argv */
 function parse(argv) {
@@ -83,11 +90,47 @@ function human(cmd, out) {
     case "runs show":
       console.log(JSON.stringify(out, null, 2));
       break;
+    case "import hecras": {
+      if (!out.case) { console.log(JSON.stringify(out.caseData, null, 2)); break; }
+      const b = out.caseData.inputs.bridge, m = out.model, rs = out.map.find((x) => x.kind === "bridge")?.rs;
+      const others = m.bridges.filter((x) => x !== rs);
+      console.log(`${out.updated ? "actualizado" : "escrito"}: ${out.case}`);
+      console.log(`  modelo ${m.title ?? "?"} · ${m.river}/${m.reach} · ${b.sections.length} secciones · puente RS ${rs}${others.length ? ` (otros puentes: ${others.join(", ")})` : ""}`);
+      if (out.profile) console.log(`  perfil ${out.profile}: Q = ${b.Q?.design ?? "?"} m3/s${b.downstream ? ` · borde aguas abajo ${JSON.stringify(b.downstream)}` : ""}`);
+      for (const n of out.notes) console.log(`⚠ ${n}`);
+      for (const t of out.todo) console.log(`· falta ${t}`);
+      break;
+    }
     case "query": {
       const v = out.value;
       console.log(`${out.runId} · ${v.label}: ${fmt(v.value)} ${v.unit}  [${v.method} — ${v.source}]${out.intact ? "" : "  ⚠ hash mismatch"}`);
       break;
     }
+  }
+}
+
+/**
+ * `nxh import hecras`: a bridge case from a HEC-RAS text model (geometry and, optionally, steady
+ * flow). Not a run: nothing is recorded. Errors exit with 2, like an invalid case.
+ */
+function importHecras(geomPath, flags) {
+  const read = (p, what) => {
+    try { return readFileSync(resolve(p), "latin1"); } // HEC-RAS writes ANSI text
+    catch (e) { throw new Error(`${what} ${p}: ${e.code === "ENOENT" ? "no existe" : e.message}`); }
+  };
+  try {
+    const geom = read(geomPath, "geometría");
+    const flow = flags.flow ? read(flags.flow, "flujo") : null;
+    const outPath = flags.out ? resolve(flags.out) : null;
+    const base = outPath && existsSync(outPath) ? JSON.parse(readFileSync(outPath, "utf8")) : null;
+    const r = hecrasCase(geom, flow, { bridge: flags.bridge, profile: flags.profile, river: flags.river, reach: flags.reach, base, caseTag: CASE_TAG,
+      source: { geometry: basename(geomPath), flow: flags.flow ? basename(flags.flow) : null } });
+    if (!outPath) return { ok: true, case: null, ...r };
+    writeFileSync(outPath, JSON.stringify(r.caseData, null, 2) + "\n");
+    const v = validate(outPath);
+    return { ok: v.ok, ...(v.ok ? {} : { exitCode: 2, errors: v.errors }), case: outPath, updated: !!base, ...r };
+  } catch (e) {
+    return { ok: false, exitCode: 2, errors: [{ path: "import", message: e.message }] };
   }
 }
 
@@ -114,6 +157,11 @@ async function main() {
     case "query":
       if (rest.length < 2) { console.error(USAGE); return 2; }
       out = query(storeOf(), rest[0], rest[1]);
+      break;
+    case "import":
+      if (rest[0] !== "hecras" || !rest[1]) { console.error(USAGE); return 2; }
+      key = "import hecras";
+      out = importHecras(rest[1], flags);
       break;
     default:
       console.error(`unknown command: ${cmd}\n\n${USAGE}`);

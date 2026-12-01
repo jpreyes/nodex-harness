@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { parseGeometry, parseFlow, toBridgeCase } from "../engine/src/import/hecras.js";
 import { run } from "../engine/src/index.js";
 import { tmp, writeCase } from "./helpers.js";
+import { spawnSync } from "node:child_process";
+import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const fw = (vals, perLine = 10) => {
   const out = [];
@@ -147,4 +151,66 @@ test("an imported model runs through the bridge op", async () => {
   assert.ok(Math.abs(r.bridge.opening[0][0] - 90) < 1e-6 && Math.abs(r.bridge.opening[0][1] - 210) < 1e-6, JSON.stringify(r.bridge.opening));
   assert.equal(r.cases[0].otherBridges.length, 1);
   assert.ok(r.flags.some((f) => f.code === "other_bridges") && !r.flags.some((f) => f.code === "downstream_normal_depth"));
+});
+
+// ------------------------------------------------------------------ CLI: nxh import hecras
+
+const NXH = fileURLToPath(new URL("../cli/nxh.js", import.meta.url));
+const nxh = (...args) => spawnSync(process.execPath, [NXH, ...args], { encoding: "utf8" });
+
+test("CLI import hecras: prints a bridge case, writes it with --out, and a re-import keeps the engineer's data", () => {
+  const d = tmp();
+  const g = join(d, "sint.g01"), f = join(d, "sint.f01"), out = join(d, "puente.hidro.json");
+  writeFileSync(g, GEOM, "latin1");
+  writeFileSync(f, FLOW, "latin1");
+
+  const p = nxh("import", "hecras", g, "--flow", f, "--json");
+  assert.equal(p.status, 0, p.stderr);
+  const o = JSON.parse(p.stdout);
+  assert.equal(o.ok, true);
+  assert.equal(o.case, null, "without --out nothing is written");
+  assert.equal(o.caseData.structure.type, "bridge");
+  assert.equal(o.caseData.inputs.bridge.sections.length, 6);
+  assert.deepEqual([o.profile, o.caseData.inputs.bridge.Q], ["T=100", { design: 250 }]);
+  assert.deepEqual(o.model.bridges, ["190", "140"]);
+  assert.ok(o.todo.some((t) => /roadCategory/.test(t)) && o.todo.some((t) => /bed/.test(t)));
+  assert.equal(existsSync(out), false);
+
+  const w = nxh("import", "hecras", g, "--flow", f, "--out", out);
+  assert.equal(w.status, 0, w.stderr);
+  assert.match(w.stdout, /escrito: .*puente\.hidro\.json/);
+  assert.equal(nxh("validate", out).status, 0);
+
+  // the engineer completes the case; a re-import of another bridge and profile replaces only inputs.bridge
+  const c = JSON.parse(readFileSync(out, "utf8"));
+  c.structure.roadCategory = "collector";
+  c.inputs.bridge.bed = { D50_mm: 20, D84_mm: 60 };
+  c.inputs.bridge.piers[0].shape = "circular";
+  c.inputs.rainfall = { idfStation: "Temuco" };
+  writeFileSync(out, JSON.stringify(c));
+  const r = nxh("import", "hecras", g, "--flow", f, "--bridge", "140", "--profile", "T=200", "--out", out, "--json");
+  assert.equal(r.status, 0, r.stderr);
+  const u = JSON.parse(r.stdout);
+  assert.equal(u.updated, true);
+  const c2 = JSON.parse(readFileSync(out, "utf8"));
+  assert.equal(c2.structure.roadCategory, "collector");
+  assert.deepEqual(c2.inputs.rainfall, { idfStation: "Temuco" });
+  assert.deepEqual(c2.inputs.bridge.bed, { D50_mm: 20, D84_mm: 60 });
+  assert.deepEqual([c2.inputs.bridge.Q, c2.inputs.bridge.downstream], [{ design: 320 }, { wse_m: 104.2 }]);
+  assert.ok(c2.inputs.bridge.sections.find((s) => s.name === "RS 140 (puente)").bridge);
+  assert.equal(c2.inputs.bridge.piers, undefined, "the bridge at RS 140 has no piers");
+});
+
+test("CLI import hecras: a missing file or a bridge that is not in the model exits with 2 and writes nothing", () => {
+  const d = tmp();
+  const g = join(d, "sint.g01"), out = join(d, "x.hidro.json");
+  writeFileSync(g, GEOM, "latin1");
+  const a = nxh("import", "hecras", join(d, "no.g01"), "--json");
+  assert.equal(a.status, 2);
+  assert.match(JSON.parse(a.stdout).errors[0].message, /no existe/);
+  const b = nxh("import", "hecras", g, "--bridge", "155", "--out", out, "--json");
+  assert.equal(b.status, 2);
+  assert.match(JSON.parse(b.stdout).errors[0].message, /no bridge at RS 155/);
+  assert.equal(existsSync(out), false);
+  assert.equal(nxh("import", "hecras").status, 2, "usage");
 });
