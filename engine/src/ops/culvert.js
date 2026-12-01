@@ -92,7 +92,8 @@ export default {
     const areaBarrel = fullArea(c.shape, g);
 
     const checks = [];
-    const check = (id, label, ok, value, limit, unit, source, note) => checks.push({ id, label, ok, value, limit, unit, source, ...(note ? { note } : {}) });
+    // cmp: how the value must relate to the limit for the check to pass
+    const check = (id, label, ok, value, limit, unit, source, note, cmp = "<=") => checks.push({ id, label, ok, value, cmp, limit, unit, source, ...(note ? { note } : {}) });
     const cases = [];
     for (const [kind, Q] of [["design", flows.design], ["verification", flows.verification]]) {
       if (!num(Q)) continue;
@@ -120,14 +121,14 @@ export default {
     const local = w.localRoad === true;
     const dmin = local ? (c.L > 10 ? CT.min_diameter.local_development.m_if_longer_than_10m : CT.min_diameter.local_development.m) : CT.min_diameter.other;
     check("min_size", c.shape === "box" ? "Altura mínima del cajón" : "Diámetro mínimo", c.D >= dmin - 1e-9, c.D, dmin, "m", `${MC_EDITION}, 3.703.204(1)`,
-      local ? "camino local o de desarrollo" : "colectores, primarios, autorrutas y autopistas (para caminos locales o de desarrollo indique localRoad: true)");
+      local ? "camino local o de desarrollo" : "colectores, primarios, autorrutas y autopistas (para caminos locales o de desarrollo indique localRoad: true)", ">=");
 
     // culvert class used for T must match the section (Tabla 3.702.2.B)
     const totalArea = areaBarrel * c.barrels;
     const large = areaBarrel > 1.75 || (num(w.embankment_m) && w.embankment_m >= 10);
     const declared = caseData.inputs?.return_period?.culvertClass;
     check("culvert_class", "Clase de alcantarilla usada para T (Tabla 3.702.2.B)", (declared === "large") === large, areaBarrel, 1.75, "m2",
-      `${MC_EDITION}, Tabla 3.702.2.B`, `sección útil por conducto ${areaBarrel.toFixed(2)} m² (total ${totalArea.toFixed(2)} m²)${num(w.embankment_m) ? `, terraplén ${w.embankment_m} m` : ""}; declarada "${declared}"`);
+      `${MC_EDITION}, Tabla 3.702.2.B`, `sección útil por conducto ${areaBarrel.toFixed(2)} m² (total ${totalArea.toFixed(2)} m²)${num(w.embankment_m) ? `, terraplén ${w.embankment_m} m` : ""}; declarada "${declared}"`, declared === "large" ? ">" : "<=");
     if (c.shape === "box" && c.B > CT.he_max.slab_max_span_m) flag("span_over_6m", `luz de ${c.B} m mayor que 6 m: la Tabla 3.703.301.A exige revancha como puentes (notas 3 y 4 de la Tabla 3.702.2.B)`);
 
     const used = { shape: c.shape, code: c.code, D_m: c.D, ...(c.shape === "box" ? { B_m: c.B } : {}), barrels: c.barrels, length_m: c.L, slope: c.S, n, Ke, stream, flows: flows.source };
@@ -164,7 +165,7 @@ export default {
       flags,
       checks,
       values,
-      warnings: [...fails.map((x) => `NO CUMPLE — ${x.label}: ${x.value.toFixed(3)} ${x.unit} > ${x.limit} ${x.unit}${x.note ? ` (${x.note})` : ""}`), ...flags.map((f) => f.message)],
+      warnings: [...fails.map((x) => `NO CUMPLE — ${x.label}: ${x.value.toFixed(3)} ${x.unit}, se exige ${x.cmp} ${x.limit} ${x.unit}${x.note ? ` (${x.note})` : ""}`), ...flags.map((f) => f.message)],
       culvert: { ...used, code_label: INLET_CODES[String(c.code)].label, area_barrel_m2: areaBarrel, area_total_m2: totalArea },
       cases,
       tables: { performance: { unit: { Q: "m3/s", He: "m" }, rows: curve, note: "curva de descarga: He por el control que gobierna; con la altura de salida dada, o salida libre" } },

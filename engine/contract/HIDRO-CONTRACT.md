@@ -275,7 +275,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
   - **Control de entrada:** polinomios de la FHWA de la Tabla 3.703.303.A (ec. 3.703.303(1).1). Valen para He/D entre 0,5 y 3 (`inlet_poly_outside_range`).
   - **Control de salida:** ecs. 3.703.304(1).1 y 3.703.304(2).1, con H1 = TW si TW ≥ D y, si no, máx(TW, (hc + D)/2). El método es aproximado bajo He = 0,75·D (`outlet_approx_low_headwater`).
   - He es el mayor de los dos; el control es el que lo da. La velocidad de salida usa la altura normal (control de entrada) o el área a la salida (control de salida), según 3.703.301(4).
-- **Verificaciones** (`result.checks`, cada una con valor, límite y fuente):
+- **Verificaciones** (`result.checks`, cada una con valor, `cmp` (cómo debe compararse con el límite: `<=`, `>=` o `>`), límite y fuente):
   - `he_design` y `he_verification`: Tabla 3.703.301.A (cauce natural D o H + 0,3 m en diseño y + 0,6 m en verificación; canal D o H), con tope en SAP − 0,30 m.
   - `v_out`: Tabla 3.703.301.B. Si se excede, la salida requiere tratamiento especial (3.703.302).
   - `min_size`: 3.703.204(1).

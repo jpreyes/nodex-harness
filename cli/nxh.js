@@ -68,7 +68,7 @@ function human(cmd, out) {
       }
       if (out.result.checks?.length) {
         console.log("verificaciones:");
-        for (const c of out.result.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.label.padEnd(52)} ${fmt(c.value).padStart(8)} ${c.ok ? "≤" : ">"} ${c.limit} ${c.unit}   [${c.source}]`);
+        for (const c of out.result.checks) console.log(`  ${c.ok ? "✓" : "✗"} ${c.label.padEnd(52)} ${fmt(c.value).padStart(8)} ${{ "<=": "≤", ">=": "≥", ">": ">", "<": "<" }[c.cmp ?? "<="]} ${c.limit} ${c.unit}${c.ok ? "" : "  NO CUMPLE"}   [${c.source}]`);
       }
       for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
       if (out.result.compliant != null) console.log(`cumple: ${out.result.compliant ? "sí" : "no"}`);
