@@ -3,7 +3,8 @@
 // The engineer pins the outlet on a DEM stream (inputs.watershed.outlet with the network's window,
 // HIDRO-CONTRACT §4.1) and adopts a run (adopted.watershed with a justification). In the reach and
 // structure modes (reach-api.js, §4.11) the engineer lays out a reach, gets its sections' ground, fills a
-// bridge or a culvert, runs it and adopts the run (adopted.bridge / adopted.culvert).
+// bridge or a culvert, runs it and adopts the run (adopted.bridge / adopted.culvert). In the terrain mode
+// (terrain-api.js, §4.12) a CAD plan becomes a surface fused with the DEM, and the sections are cut from it.
 //
 // A tiny http server with no dependencies, bound to 127.0.0.1. It writes only the case file (on the
 // engineer's explicit action) and, through the engine, its run store.
@@ -16,12 +17,14 @@ import { spawn } from "node:child_process";
 import { run, show, defaultStore, CONTRACT_VERSION } from "../../engine/src/index.js";
 import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
 import { reachApi } from "./reach-api.js";
+import { terrainApi } from "./terrain-api.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STATIC = {
   "/": { file: "page.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/reach.js": { file: "reach.js", type: "text/javascript; charset=utf-8" },
+  "/terrain.js": { file: "terrain.js", type: "text/javascript; charset=utf-8" },
   "/geo.js": { file: "../../engine/src/reach/geo.js", type: "text/javascript; charset=utf-8" },
 };
 const CSP = [
@@ -122,6 +125,7 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
   const STORE = defaultStore(CASE);
   const lock = { job: null }; // the run in progress: { startedAt, op }
   const reachHandler = reachApi({ CASE, STORE, readCaseFile, writeCaseFile, body, HttpError, lock, log });
+  const terrainHandler = terrainApi({ CASE, STORE, readCaseFile, writeCaseFile, body, HttpError, lock, log });
 
   async function api(req, url) {
     const route = `${req.method} ${url.pathname}`;
@@ -177,16 +181,16 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
     if (route === "POST /api/adopt") {
       const b = await body(req);
       if (!isObj(b)) throw new HttpError(400, "cuerpo: { runId, justification }");
-      const ADOPTABLE = ["watershed", "bridge", "culvert"];
+      const ADOPTABLE = ["watershed", "terrain", "bridge", "culvert"];
       if (typeof b.runId !== "string" || !RUN_ID_RE.test(b.runId)) throw new HttpError(400, "runId: no es un runId");
       const just = typeof b.justification === "string" ? b.justification.trim() : "";
       if (!just) throw new HttpError(400, "justification: la adopción necesita una justificación escrita");
       if (just.length > 4000) throw new HttpError(400, "justification: 4000 caracteres como máximo");
       const s = show(STORE, b.runId);
       if (!s.ok) throw new HttpError(404, s.error.message);
-      if (!ADOPTABLE.includes(s.manifest.op) || s.manifest.status !== "ok") throw new HttpError(400, `la corrida ${b.runId} no es una corrida terminada de cuenca, puente o alcantarilla`);
+      if (!ADOPTABLE.includes(s.manifest.op) || s.manifest.status !== "ok") throw new HttpError(400, `la corrida ${b.runId} no es una corrida terminada de cuenca, superficie, puente o alcantarilla`);
       const op = s.manifest.op;
-      if (op !== "watershed") {
+      if (op === "bridge" || op === "culvert") {
         const { data: cur } = readCaseFile(CASE);
         if (cur.structure?.type !== op) throw new HttpError(400, `el caso es de tipo ${cur.structure?.type}: no se adopta una corrida de ${op}`);
       }
@@ -201,6 +205,8 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
     }
     const r = await reachHandler(req, url, route);
     if (r !== undefined) return r;
+    const t = await terrainHandler(req, url, route);
+    if (t !== undefined) return t;
     throw new HttpError(404, "no existe esa ruta");
   }
 
@@ -221,7 +227,11 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
         if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) return sendJson(415, { ok: false, error: "Content-Type debe ser application/json" });
       }
       const url = new URL(req.url, `http://${req.headers.host}`);
-      if (url.pathname.startsWith("/api/")) return sendJson(200, await api(req, url));
+      if (url.pathname.startsWith("/api/")) {
+        const out = await api(req, url);
+        if (out?.__binary) return send(200, out.__binary.type, out.__binary.bytes);
+        return sendJson(200, out);
+      }
       const st = req.method === "GET" ? STATIC[url.pathname] : null;
       if (!st) return sendJson(404, { ok: false, error: "no existe" });
       return send(200, st.type, readFileSync(join(HERE, st.file)), { "Content-Security-Policy": CSP, "X-Frame-Options": "DENY" });

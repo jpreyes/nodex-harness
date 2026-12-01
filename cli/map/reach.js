@@ -9,8 +9,8 @@ const X = window.nxh;
 const { map, el, nf, api, flash } = X;
 const $ = (id) => document.getElementById(id);
 const SVGNS = "http://www.w3.org/2000/svg";
-const SRC_LABEL = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", hecras: "HEC-RAS", manual: "manual" };
-const COLORS = { dem: "#ff9f0a", project_dem: "#ffb340", survey: "#34c759", hecras: "#bf5af2", manual: "#0a84ff", none: "#c7c7cc" };
+const SRC_LABEL = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", terrain: "superficie CAD", hecras: "HEC-RAS", manual: "manual" };
+const COLORS = { dem: "#ff9f0a", project_dem: "#ffb340", survey: "#34c759", terrain: "#00c7be", hecras: "#bf5af2", manual: "#0a84ff", none: "#c7c7cc" };
 const CASE_COLORS = { design: "#0a5cff", verification: "#8e24aa" };
 
 let mode = "basin";
@@ -59,7 +59,8 @@ const post = (path, obj) => api(path, { method: "POST", headers: { "Content-Type
 function setMode(m) {
   mode = m;
   window.nxhMode = m;
-  for (const [k, id] of [["basin", "modeBasin"], ["reach", "modeReach"], ["struct", "modeStruct"]]) $(id).classList.toggle("on", k === m);
+  for (const [k, id] of [["basin", "modeBasin"], ["reach", "modeReach"], ["terrain", "modeTerrain"], ["struct", "modeStruct"]]) $(id).classList.toggle("on", k === m);
+  window.dispatchEvent(new CustomEvent("nxh:mode", { detail: m }));
   for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.mode === m);
   $("charts").classList.toggle("on", m !== "basin");
   if (m === "basin") tool = "none";
@@ -448,6 +449,7 @@ function renderReachPanel() {
       if (dirty && !(await saveReach())) return;
       await cutProfiles({ source: "dem", sections: ids() });
     }, "small")),
+    el("div", { class: "small muted" }, "Con un plano CAD (DWG/DXF) de la batimetría: pestaña Terreno ▸ construir la superficie ▸ cortar las secciones. Después se editan aquí igual que las demás."),
     el("div", { class: "flag small" }, el("b", {}, "DEM de superficie"), `${demName}: no ve el cauce bajo el agua y, a 30 m, tampoco su forma. Las secciones cortadas del DEM quedan marcadas «solo trazado» y la corrida del puente o la alcantarilla lo advierte. Para la hidráulica, use un levantamiento (Importar ▸ levantamiento) o un modelo HEC-RAS.`));
 
   // the selected section
@@ -489,6 +491,7 @@ function sectionEditor(s) {
   const pv = s.provenance ?? {};
   const prov = !s.pts ? "sin geometría" : s.source === "dem" || s.source === "project_dem" ? `${pv.dem ?? "DEM"}, celda ${pv.cell_m ?? "?"} m, corrida ${pv.runId ?? "?"}${pv.layoutOnly ? " · solo trazado" : ""}`
     : s.source === "survey" ? `${pv.file ?? "?"} (${pv.crs ?? "?"}), ${pv.points ?? "?"} puntos a ≤ ${pv.buffer_m ?? "?"} m, hueco máx. ${pv.max_gap_m ?? "?"} m, corrida ${pv.runId ?? "?"}`
+      : s.source === "terrain" ? `${pv.cad ?? "plano"} (capas ${(pv.layers ?? []).join(", ")}, ${pv.method === "tin" ? "TIN" : "curvas"}, ${pv.crs ?? "?"}, dx ${pv.offset?.dx ?? 0} dy ${pv.offset?.dy ?? 0} dz ${pv.offset?.dz ?? 0} m), base ${pv.base ?? "—"}, ${Math.round((pv.cad_share ?? 0) * 100)} % del plano, superficie ${pv.terrainRunId ?? "?"}, corrida ${pv.runId ?? "?"}`
       : s.source === "hecras" ? `${pv.file ?? "modelo"} RS ${pv.rs ?? "?"} (${pv.placed === "cut_line" ? "línea de corte GIS" : "ubicada por estación"})`
         : `manual${pv.editedFrom ? `, editada desde ${SRC_LABEL[pv.editedFrom.source] ?? pv.editedFrom.source}${pv.editedFrom.runId ? ` (${pv.editedFrom.runId})` : ""}` : ""}`;
   box.append(el("div", { class: "small" }, el("span", { class: `src ${s.pts ? s.source : "none"}` }, s.pts ? SRC_LABEL[s.source] ?? s.source : "sin geometría"), " ", prov));
@@ -838,10 +841,13 @@ function renderAll() {
   renderImport();
   drawReach();
   if (mode !== "basin") { renderXS(); renderLP(); }
+  window.dispatchEvent(new CustomEvent("nxh:reach"));
 }
 
 renderImport();
 loadReach().catch(() => {});
+// shared with the terrain mode (terrain.js)
+window.nxhReach = { selected: () => selId, mode: () => mode, sections: () => draft?.sections ?? [], reload: (o) => loadReach(o ?? {}), saveIfDirty: async () => !dirty || saveReach(), fit: () => fitReach() };
 map.on("zoomend", () => { if (draft?.axis) drawReach(); });
 let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (mode !== "basin") { renderXS(); renderLP(); } }, 150); });

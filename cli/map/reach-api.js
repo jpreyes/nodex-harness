@@ -33,8 +33,9 @@ const OPTIONS = {
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => typeof v === "number" && Number.isFinite(v);
 const STRUCT_OPS = ["bridge", "culvert", "profiles"];
-const UPLOAD_EXT = [".csv", ".txt", ".xlsx", ".kml", ".kmz", ".zip", ".shp", ".dbf", ".prj", ".shx", ".cpg", ".g01", ".g02", ".g03", ".g04", ".g05", ".g06", ".g07", ".g08", ".g09", ".f01", ".f02", ".f03", ".f04", ".f05", ".f06", ".f07", ".f08", ".f09"];
+const UPLOAD_EXT = [".dwg", ".dxf", ".csv", ".txt", ".xlsx", ".kml", ".kmz", ".zip", ".shp", ".dbf", ".prj", ".shx", ".cpg", ".g01", ".g02", ".g03", ".g04", ".g05", ".g06", ".g07", ".g08", ".g09", ".f01", ".f02", ".f03", ".f04", ".f05", ".f06", ".f07", ".f08", ".f09"];
 export const MAX_UPLOAD = 24 * 1024 * 1024;
+export const MAX_CAD_UPLOAD = 64 * 1024 * 1024; // a DXF export of a survey plan is often tens of MB
 
 /**
  * @param {{ CASE: string, STORE: string, readCaseFile: Function, writeCaseFile: Function, body: Function, HttpError: any,
@@ -201,7 +202,7 @@ export function reachApi(ctx) {
 
     // ---------------------------------------------------------------- uploads (inside .nxh/inputs)
     if (route === "POST /api/upload") {
-      const b = await body(req, Math.ceil(MAX_UPLOAD * 1.4));
+      const b = await body(req, Math.ceil(MAX_CAD_UPLOAD * 1.4));
       if (!isObj(b) || !Array.isArray(b.files) || !b.files.length || b.files.length > 8) bad("cuerpo: { files: [{ name, base64 }] } (1 a 8 archivos: un .shp va con su .dbf y su .prj)");
       const files = b.files.map((f) => {
         if (!isObj(f) || typeof f.name !== "string" || typeof f.base64 !== "string") bad("files[]: { name, base64 }");
@@ -209,7 +210,8 @@ export function reachApi(ctx) {
         const ext = extname(name).toLowerCase();
         if (!UPLOAD_EXT.includes(ext)) bad(`${name}: tipo no admitido (${UPLOAD_EXT.join(" ")})`);
         const buf = Buffer.from(f.base64, "base64");
-        if (!buf.length || buf.length > MAX_UPLOAD) bad(`${name}: vacío o mayor que ${MAX_UPLOAD / 1048576} MB`);
+        const max = [".dwg", ".dxf"].includes(ext) ? MAX_CAD_UPLOAD : MAX_UPLOAD;
+        if (!buf.length || buf.length > max) bad(`${name}: vacío o mayor que ${max / 1048576} MB`);
         return { name, ext, buf };
       });
       const h = createHash("sha256");
@@ -217,7 +219,7 @@ export function reachApi(ctx) {
       const dir = join(INPUTS, h.digest("hex").slice(0, 12));
       mkdirSync(dir, { recursive: true });
       for (const f of files) writeFileSync(join(dir, f.name), f.buf);
-      const main = files.find((f) => [".kml", ".kmz", ".zip", ".shp", ".csv", ".txt", ".xlsx"].includes(f.ext) || /^\.g\d\d$/.test(f.ext)) ?? files[0];
+      const main = files.find((f) => [".dwg", ".dxf", ".kml", ".kmz", ".zip", ".shp", ".csv", ".txt", ".xlsx"].includes(f.ext) || /^\.g\d\d$/.test(f.ext)) ?? files[0];
       const abs = join(dir, main.name);
       const out = { ok: true, file: rel(abs), sha256: sha(abs), files: files.map((f) => rel(join(dir, f.name))) };
       try {
@@ -230,6 +232,7 @@ export function reachApi(ctx) {
           try { const r = readSurvey(abs, { crs: b.crs, columns: b.columns }); out.table = { points: r.points.length, skipped: r.skipped, crs: r.crs, read: r.read, warnings: r.warnings, sample: r.points.slice(0, 5000).map((p) => [p.lon, p.lat, p.z]) }; }
           catch (e) { out.table = { error: e.message }; }
         } else if (/^\.g\d\d$/.test(main.ext)) out.kind = "hecras";
+        else if ([".dwg", ".dxf"].includes(main.ext)) out.kind = "cad"; // the page asks /api/terrain/inspect next
       } catch (e) { out.error = e.message; }
       log(`archivo recibido: ${out.file}`);
       return out;

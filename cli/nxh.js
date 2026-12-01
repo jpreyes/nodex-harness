@@ -38,8 +38,9 @@ commands:
                                      D8 streams, basin and outlet over satellite imagery; pin the outlet
                                      on a DEM stream (re-runs watershed) and adopt a run with a
                                      justification; lay out a reach (axis, sections from the DEM, a
-                                     survey, KML/KMZ/shapefile or HEC-RAS), a bridge or a culvert, run
-                                     it and adopt it. Writes only the case and its .nxh folder`;
+                                     survey, KML/KMZ/shapefile, HEC-RAS or a CAD plan's surface), a
+                                     bridge or a culvert, run it and adopt it; build the channel surface
+                                     from a DWG/DXF plan (Terreno). Writes only the case and its .nxh folder`;
 
 /** @param {string[]} argv */
 function parse(argv) {

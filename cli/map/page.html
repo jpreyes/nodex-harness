@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nxh · cuenca, tramo y estructura</title>
+<title>nxh · cuenca, tramo, terreno y estructura</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
 <style>
@@ -43,6 +43,10 @@
   .src.survey { background: #e3f4e8; color: var(--ok); }
   .src.hecras { background: #efe6fb; color: #6a2bb5; }
   .src.manual { background: #e8f1fb; color: var(--accent); }
+  .src.terrain { background: #dff6f4; color: #00756c; }
+  table.layers td { font-size: 12px; padding: 2px 3px; border-bottom: 1px solid #eef0f3; }
+  table.layers tr.off td { color: var(--muted); }
+  .step { font-weight: 700; color: var(--accent); }
   .src.none { background: #eef0f3; color: var(--muted); }
   .box { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; }
   .arrow { color: #ffef5a; font-size: 18px; text-shadow: 0 0 3px #000; line-height: 18px; }
@@ -95,6 +99,7 @@
     <div class="tabs" role="tablist">
       <button id="tabBasin" class="on" data-mode="basin">Cuenca</button>
       <button id="tabReach" data-mode="reach">Tramo</button>
+      <button id="tabTerrain" data-mode="terrain">Terreno</button>
       <button id="tabStruct" data-mode="struct">Estructura</button>
     </div>
     <details id="importBox" class="box small"><summary><b>Importar KMZ/KML/shape, levantamiento o HEC-RAS</b></summary><div id="importBody"></div></details>
@@ -123,6 +128,7 @@
     <button id="adoptBtn">Adoptar esta corrida</button>
     </section>
     <section id="modeReach" class="mode"></section>
+    <section id="modeTerrain" class="mode"></section>
     <section id="modeStruct" class="mode"></section>
   </aside>
   <div id="main">
@@ -135,5 +141,6 @@
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
 <script src="/app.js"></script>
 <script type="module" src="/reach.js"></script>
+<script type="module" src="/terrain.js"></script>
 </body>
 </html>
