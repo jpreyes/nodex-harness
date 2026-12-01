@@ -93,6 +93,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), o el registro de una estación fluviométrica cuando la hay, con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 | `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
 | `bridge` | 0.7.0 | Ver §4.8 | Puente: eje hidráulico 1D con presión y vertedero, revancha de diseño y verificación, y socavación general, en pilas y en estribos con el mismo T |
+| `export_koi` | 0.11.0 | Ver §4.10 | El caso como proyecto koi-flow (.koi), para ver la cuenca y los resultados en la app koi-flow |
 | `report` | 0.8.0 | Ver §4.9 | Memoria hidráulica DOCX: transcribe las corridas adoptadas sin recalcular, con método, fuente, insumos, supuestos y `runId` de cada valor |
 
 ### 4.1 `watershed`
@@ -351,6 +352,13 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 - **Salida:** `memoria.docx` como archivo de la corrida (`result.files`), números con coma decimal. El mapa de la cuenca es un PNG del polígono, el cauce y el exutorio, con barra de escala y norte (la leyenda dice la escala).
 - `result.report`: corridas incluidas, capítulos, si la obra cumple y tamaño del archivo. `quality` es `verify` si es borrador o si alguna corrida lo es.
 - **Alertas:** `chain_mismatch`, `chain_incomplete`, `stale_run`, `streamflow_unused`, `basin_manual`, `flows_manual`, `run_contract_version`, `run_koi_commit`.
+
+### 4.10 `export_koi`
+
+- **No recalcula.** Lee las corridas adoptadas (`watershed`, `streamflow`, `design_flow`, `culvert` o `bridge`), cada una íntegra, y escribe `caso.koi` en la corrida con el escritor del propio koi-flow (`js/koi/proyecto/koi_file.js`), en la estructura que koi-flow guarda (`capas.js` `_proyectoKoi`, `punto_contexto.js` `serializePoint`).
+- Un punto en el exutorio (o en `site`), con la cuenca (polígono y morfometría con las claves de koi-flow), el cauce principal como capa importada, la estación fluviométrica como referencia y, en `contexto.resultados.nxh_<etapa>`, los valores de cada corrida con método, fuente y `runId`. `reg.nxh` lleva las corridas y el contrato.
+- La op relee el archivo con el lector de koi-flow antes de entregarlo. Alerta: `no_basin`.
+- Probado abriendo el `.koi` del Pupío en la app koi-flow: cuenca, cauce, estación y resultados aparecen en el mapa.
 
 ## 5. Respuesta de `run`
 

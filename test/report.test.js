@@ -173,3 +173,22 @@ test("report: the design flow built on another gauge run than the adopted stream
   const xml = docOf(out)["word/document.xml"].toString("utf8");
   assert.ok(xml.includes("Estación fluviométrica") && xml.includes("Factor a caudal instantáneo"));
 });
+
+test("export_koi: the adopted runs become a koi-flow project that koi-flow's own reader opens", async () => {
+  const { importKoi } = await import("../engine/src/koi.js");
+  const { p, df, br } = await bridgeChain();
+  const c = JSON.parse(readFileSync(p, "utf8"));
+  c.site = { lon: -71.07, lat: -31.95, label: "Sitio de prueba" };
+  writeCase(join(p, ".."), c);
+  const out = await run("export_koi", p);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const f = out.result.files.find((x) => x.role === "koi_project");
+  const { leerKoi } = await importKoi("js/koi/proyecto/koi_file.js");
+  const { proyecto } = await leerKoi(readFileSync(join(out.manifestPath, "..", f.file)));
+  assert.equal(proyecto.app, "koi-flow");
+  assert.equal(proyecto.puntos[0].nombre, "Sitio de prueba");
+  assert.deepEqual(Object.keys(proyecto.puntos[0].contexto.resultados).sort(), ["nxh_bridge", "nxh_design_flow"]);
+  assert.equal(proyecto.reg.nxh.corridas.design_flow, df);
+  assert.equal(proyecto.puntos[0].contexto.resultados.nxh_bridge.runId, br.runId);
+  assert.ok(out.result.flags.some((x) => x.code === "no_basin"));
+});
