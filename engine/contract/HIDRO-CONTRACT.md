@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.7.1** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.8.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.7.1",
+  "contractVersion": "0.8.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -93,8 +93,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 | `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
 | `bridge` | 0.7.0 | Ver §4.8 | Puente: eje hidráulico 1D con presión y vertedero, revancha de diseño y verificación, y socavación general, en pilas y en estribos con el mismo T |
-
-Ops planificadas, todavía fuera del contrato: `report` (memoria DOCX).
+| `report` | 0.8.0 | Ver §4.9 | Memoria hidráulica DOCX: transcribe las corridas adoptadas sin recalcular, con método, fuente, insumos, supuestos y `runId` de cada valor |
 
 ### 4.1 `watershed`
 
@@ -324,6 +323,24 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 
 **Validación:** el paso estándar reproduce dentro de 1 cm una integración independiente (Runge-Kutta) de la ecuación de flujo gradualmente variado en 3 km de remanso. Kd reproduce la Tabla 3.707.402.D y Kφ la columna de Froelich de la Tabla 3.707.403.A; las demás fórmulas se comprueban a mano. **Falta contrastar el eje en el puente con un modelo HEC-RAS del mismo tramo.**
 
+### 4.9 `report`
+
+```json
+"adopted": {
+  "watershed":   { "runId": "…", "justification": "…" },
+  "design_flow": { "runId": "…", "justification": "…" },
+  "bridge":      { "runId": "…", "justification": "…" }
+},
+"inputs": { "report": { "project": "…", "client": "…", "author": "…", "reviewer": "…", "date": "…" } }
+```
+
+- **No recalcula.** Lee las corridas adoptadas en `adopted.watershed`, `adopted.design_flow` y `adopted.culvert` o `adopted.bridge` (la obra también se adopta, con justificación). Cada una debe existir, ser de su op, haber terminado bien y estar íntegra (se recalculan sus hashes); si no, la op falla.
+- **Cadena:** el caudal debe venir de la cuenca adoptada (`result.basin.source.runId`) y la obra del caudal adoptado (`result.<obra>.flows.runId`). Además, los insumos de cada etapa en el caso deben ser los mismos que guardó su corrida. Si algo no calza, la memoria sale como **BORRADOR** (en la portada y en el encabezado de cada página) con la lista de lo que falla: `chain_mismatch`, `chain_incomplete`, `stale_run`.
+- **Capítulos:** solo los que tienen corrida adoptada. Antecedentes (objeto, normativa, T y caudales, corridas con su justificación) · Cuenca (delimitación, mapa, morfometría) · Hidrología (método que gobierna, Tc por fórmula, cálculo por T, caudales por método) · Alcantarilla (geometría, He por control, curva He(Q)) o Puente (geometría, secciones, eje y revancha, reparto por subsección, socavación general, en pilas y en estribos) · Verificaciones normativas · Supuestos y alertas. Anexo A: todos los valores con método y fuente. Anexo B: insumos de cada corrida (copia del caso guardada con ella). Anexo C: integridad (runId, contrato, commit de koi-flow, SHA-256).
+- **Salida:** `memoria.docx` como archivo de la corrida (`result.files`), números con coma decimal. El mapa de la cuenca es un PNG del polígono, el cauce y el exutorio, con barra de escala y norte (la leyenda dice la escala).
+- `result.report`: corridas incluidas, capítulos, si la obra cumple y tamaño del archivo. `quality` es `verify` si es borrador o si alguna corrida lo es.
+- **Alertas:** `chain_mismatch`, `chain_incomplete`, `stale_run`, `basin_manual`, `flows_manual`, `run_contract_version`, `run_koi_commit`.
+
 ## 5. Respuesta de `run`
 
 ```json
@@ -371,6 +388,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.8.0** (2026-12-01): op `report` (memoria hidráulica DOCX desde las corridas adoptadas, sin recalcular; borrador si la cadena no calza). Nuevas claves de adopción: `adopted.culvert` y `adopted.bridge`.
 - **0.7.1** (2026-12-01): `bridge` acepta n por subsección (`{ left, channel, right }` con `sections[].banks`); koi-flow fijado en `c841438`, que agrega la rugosidad compuesta al remanso.
 - **0.7.0** (2026-12-01): op `bridge` (eje 1D con presión y vertedero, revancha, socavación general, en pilas y en estribos). Tablas de 3.707.4 en `engine/data/mc-v3-2019.json`.
 - **0.6.0** (2026-12-01): op `culvert` (HDS-5 según MC-V3 3.703.3, verificaciones de He, velocidad, diámetro mínimo y clase; caudales desde una corrida `design_flow` adoptada). Tablas de 3.703 en `engine/data/mc-v3-2019.json`.

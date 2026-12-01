@@ -2,7 +2,7 @@
 // nxh — command runner for the hydraulic engine (HIDRO-CONTRACT §1).
 // With --json the only stdout is one JSON object; diagnostics go to stderr.
 
-import { resolve } from "node:path";
+import { resolve, join, dirname } from "node:path";
 import { capabilities, validate, run, runs, show, query, defaultStore } from "../engine/src/index.js";
 
 const USAGE = `usage: nxh <command> [--json]
@@ -73,7 +73,7 @@ function human(cmd, out) {
       for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
       if (out.result.compliant != null) console.log(`cumple: ${out.result.compliant ? "sí" : "no"}`);
       if (out.result.quality) console.log(`calidad: ${out.result.quality}`);
-      for (const f of out.result.files ?? []) console.log(`archivo: ${f.file} (${f.role})`);
+      for (const f of out.result.files ?? []) console.log(`archivo: ${out.manifestPath ? join(dirname(out.manifestPath), f.file) : f.file} (${f.role})`);
       console.log(`run ${out.runId} — ${out.manifestPath}`);
       break;
     case "runs list":
