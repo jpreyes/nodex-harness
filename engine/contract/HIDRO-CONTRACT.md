@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.12.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.13.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -27,15 +27,16 @@ nxh run <op> <caso.hidro.json> [--store <dir>] --json
   - `nxh validate <caso> --json`: valida el caso sin correr nada.
   - `nxh runs list --json` y `nxh runs show <runId> --json`.
   - `nxh query <runId> <valueId> --json`: lee un valor de una corrida guardada sin volver a correr.
-  - `nxh import hecras <geometría.gNN> [--flow <flujo.fNN>] [--bridge <RS>] [--profile <perfil>] [--river <río>] [--reach <tramo>] [--out <caso.hidro.json>] --json`: arma `inputs.bridge` desde un modelo HEC-RAS en texto (§4.8). Con `--out` escribe el caso; si ya existe, reemplaza solo `inputs.bridge` y conserva el resto (y el lecho, los estribos y la forma de las pilas que el ingeniero haya completado). Sin `--out` entrega el caso. No es una corrida: no registra nada. Responde `notes` (lo que el modelo tiene y el caso no representa) y `todo` (lo que falta completar). Código 2 si un archivo falta o el puente no está en el modelo.
+  - `nxh import hecras <geometría.gNN> [--flow <flujo.fNN>] [--bridge <RS>] [--profile <perfil>] [--river <río>] [--reach <tramo>] [--out <caso.hidro.json>] --json`: arma `inputs.bridge` desde un modelo HEC-RAS en texto (§4.8). Con `--out` escribe el caso; si ya existe, reemplaza solo `inputs.bridge` y conserva el resto (y el lecho, los estribos y la forma de las pilas que el ingeniero haya completado). Sin `--out` entrega el caso. No es una corrida: no registra nada. Responde `notes` (lo que el modelo tiene y el caso no representa) y `todo` (lo que falta completar). Código 2 si un archivo falta o el puente no está en el modelo. Con `--to-reach [--crs <EPSG o "UTM 19S">]` las secciones van a `inputs.reach` (§4.11) y el puente las lee (`inputs.bridge.fromReach`): sobre las líneas de corte GIS del modelo, o sobre el eje ya dibujado en el caso, por su estación.
+  - `nxh reach apply <runId> --case <caso.hidro.json> --json`: escribe en `inputs.reach.sections` los puntos de una corrida `profiles` (§4.11) íntegra, con la corrida como procedencia. No es una corrida.
 
-  - `nxh map <caso.hidro.json> [--port <n>] [--no-open]`: visor local de las corridas `watershed` del caso (§4.1): la red D8 del DEM (`streams.geojson`), la cuenca, el cauce principal, el punto, los candidatos y el exutorio sobre imagen satelital (Esri World Imagery) u OpenStreetMap. Es un servidor http sin dependencias que escucha solo en `127.0.0.1` (puerto 8765 por defecto) y rechaza las peticiones cuyo `Host` no sea `127.0.0.1` o `localhost`. El ingeniero hace clic sobre una línea de flujo del DEM, fija ahí el exutorio (escribe `inputs.watershed.outlet` con la ventana de la red y corre `watershed`; si la corrida falla, el caso vuelve a como estaba) y adopta una corrida con su justificación (`adopted.watershed`). No escribe nada fuera del caso y de su almacén de corridas. API: `GET /api/state[?run=<runId>]`, `POST /api/outlet { lon, lat, window_km, window_center }`, `POST /api/adopt { runId, justification }` (JSON, solo desde la misma página).
+  - `nxh map <caso.hidro.json> [--port <n>] [--no-open]`: visor local de las corridas `watershed` del caso (§4.1): la red D8 del DEM (`streams.geojson`), la cuenca, el cauce principal, el punto, los candidatos y el exutorio sobre imagen satelital (Esri World Imagery) u OpenStreetMap. Es un servidor http sin dependencias que escucha solo en `127.0.0.1` (puerto 8765 por defecto) y rechaza las peticiones cuyo `Host` no sea `127.0.0.1` o `localhost`. El ingeniero hace clic sobre una línea de flujo del DEM, fija ahí el exutorio (escribe `inputs.watershed.outlet` con la ventana de la red y corre `watershed`; si la corrida falla, el caso vuelve a como estaba) y adopta una corrida con su justificación (`adopted.watershed`). En los modos **Tramo** y **Estructura** (§4.11) el ingeniero dibuja el eje del tramo y sus secciones, les da geometría (DEM, levantamiento, KML/KMZ/shapefile, modelo HEC-RAS o a mano), llena el puente o la alcantarilla, corre la op y adopta la corrida (`adopted.bridge`, `adopted.culvert`). No escribe nada fuera del caso y de su carpeta `.nxh` (corridas y archivos subidos en `.nxh/inputs/`). API (JSON, solo desde la misma página; cada una valida su entrada y, si dispara una corrida que falla, deja el caso como estaba): `GET /api/state[?run=<runId>]`, `POST /api/outlet { lon, lat, window_km, window_center }`, `POST /api/adopt { runId, justification }` (corridas `watershed`, `bridge` o `culvert`; la obra debe ser del tipo del caso), `GET /api/reach`, `GET /api/run?id=<runId>`, `POST /api/reach { axis, sections, n? }`, `POST /api/upload { files: [{ name, base64 }], crs? }`, `POST /api/gis/apply { file, layer, features?, use: axis | sections | outlet | boundary, crs?, reverse?, run?, snap_m? }`, `POST /api/profiles { source, sections?, dem?, step_m?, survey? }`, `POST /api/hecras { file, flow?, crs?, bridge?, profile? }`, `POST /api/structure { kind: bridge | culvert, data }`, `POST /api/run { op: bridge | culvert }`.
 
 El servidor MCP (`mcp/server.js`) expone las mismas órdenes como tools. No agrega lógica propia.
 
 ## 2. El caso (`*.hidro.json`)
 
-El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica. Solo dos órdenes de la CLI lo escriben, y por una acción explícita del ingeniero: `nxh import hecras --out` (§1) y `nxh map` (al fijar el exutorio o adoptar la cuenca).
+El caso es la **fuente de verdad**. Es texto y se cambia con diffs que el ingeniero ve. El motor nunca lo modifica. Solo tres órdenes de la CLI lo escriben, y por una acción explícita del ingeniero: `nxh import hecras --out` y `nxh reach apply` (§1), y `nxh map` (al fijar el exutorio, editar el tramo o la estructura, o adoptar una corrida).
 
 ```json
 {
@@ -66,7 +67,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.12.0",
+  "contractVersion": "0.13.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -96,6 +97,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), o el registro de una estación fluviométrica cuando la hay, con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 | `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
 | `bridge` | 0.7.0 | Ver §4.8 | Puente: eje hidráulico 1D con presión y vertedero, revancha de diseño y verificación, y socavación general, en pilas y en estribos con el mismo T |
+| `profiles` | 0.13.0 | Ver §4.11 | Perfiles del terreno en las secciones del tramo dibujado: cortados del DEM (GLO-30 o del proyecto) o de un levantamiento (CSV, XLSX, KML/KMZ, shapefile), con su procedencia |
 | `export_koi` | 0.11.0 | Ver §4.10 | El caso como proyecto koi-flow (.koi), para ver la cuenca y los resultados en la app koi-flow |
 | `report` | 0.8.0 | Ver §4.9 | Memoria hidráulica DOCX: transcribe las corridas adoptadas sin recalcular, con método, fuente, insumos, supuestos y `runId` de cada valor |
 
@@ -126,7 +128,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 
 **Red del DEM.** Cada corrida entrega la red D8 de la ventana de ruteo final en `streams.geojson`: las celdas con área aportante igual o mayor que un umbral, unidas por sus centros desde cada cabecera o confluencia hasta la confluencia siguiente (que queda como último vértice) o hasta donde el cauce sale de la zona dibujada. La zona es el rectángulo de la cuenca (en modo `boundary`, la cuenca del DEM y el polígono) más un margen de 1 km o del 15 % de su extensión, y al menos 2,5 km alrededor del punto y del exutorio, dentro de la ventana. El umbral parte en 0,02 km² y se duplica hasta que la red tiene 20.000 celdas o menos. Como la red depende de la ventana (el relleno de depresiones cambia con ella, `window_unstable`), el resultado registra la ventana con que se dibujó.
 
-**Exutorio fijado.** Los cauces del DEM no siempre calzan con el río real, y el exutorio de la cuenca debe estar sobre una línea de flujo del DEM. Con `outlet: { lon, lat, window_km, window_center }` el ingeniero fija el exutorio en un vértice de `streams.geojson` (en `nxh map`, con un clic): no hay snap (radio 0) y el ruteo usa exactamente esa ventana (mismo centro, lado y huso UTM, sin ampliarla), así que el DEM, el relleno y la red D8 son los mismos que vio. La corrida comprueba que el punto cae en una celda de cauce de esa ventana (área aportante de al menos `snap.minArea_km2`, 0,01 km² por defecto; los vértices de la red la cumplen) y si no falla con un error de entrada. Si la cuenca del punto fijado toca el borde de la ventana, también falla: hay que correr la cuenca sin fijar el exutorio con una ventana mayor (`window.initial_km`) y fijar el punto sobre esa red. Es la decisión explícita del ingeniero, así que no levanta `snap_ambiguous`; `window_unstable` no aplica porque la ventana no se amplía. `site` sigue siendo la ubicación y la etiqueta de la obra. En modo `boundary` la ventana la fija el polígono y `window_km` se ignora.
+**Exutorio fijado.** Los cauces del DEM no siempre calzan con el río real, y el exutorio de la cuenca debe estar sobre una línea de flujo del DEM. Con `outlet: { lon, lat, window_km, window_center }` el ingeniero fija el exutorio en un vértice de `streams.geojson` (en `nxh map`, con un clic): no hay snap (radio 0) y el ruteo usa exactamente esa ventana (mismo centro, lado y huso UTM, sin ampliarla), así que el DEM, el relleno y la red D8 son los mismos que vio. La corrida comprueba que el punto cae en una celda de cauce de esa ventana (área aportante de al menos `snap.minArea_km2`, 0,01 km² por defecto; los vértices de la red la cumplen) y si no falla con un error de entrada. Si la cuenca del punto fijado toca el borde de la ventana, también falla: hay que correr la cuenca sin fijar el exutorio con una ventana mayor (`window.initial_km`) y fijar el punto sobre esa red. Es la decisión explícita del ingeniero, así que no levanta `snap_ambiguous`; `window_unstable` no aplica porque la ventana no se amplía. `site` sigue siendo la ubicación y la etiqueta de la obra. En modo `boundary` la ventana la fija el polígono y `window_km` se ignora. Un exutorio o una cuenca importados de un archivo GIS (§4.11) llevan su procedencia: `outlet.from { file, sha256, layer, feature, crs, point, to_stream_m }` (el punto del archivo se lleva al vértice de la red más cercano, a lo más `snap_m`, 60 m por defecto) y `boundaryFrom { file, sha256, layer, feature, crs }` junto a `boundary` (un GeoJSON escrito en `.nxh/inputs/`).
 
 **Snap.** Se buscan las celdas de cauce dentro del radio y se agrupan por cauce: dos celdas son del mismo cauce si una drena a la otra dentro del radio sin una confluencia que más que duplique el área. Cada grupo es un candidato, ordenado de mayor a menor área; su exutorio es la celda de ese cauce más cercana al punto. Si el cauce elegido no es el más cercano al punto y el caso no fija `pick` con un número ni usa `radius_m: 0`, la cuenca queda **por verificar**: es el caso de un clic sobre un estero que salta al río (un mismo clic puede dar 1 km² o 100 km²).
 
@@ -322,6 +324,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 | `localRoad` | `true` en caminos locales o de desarrollo (diámetro mínimo 0,8 m, o 1 m si mide más de 10 m) |
 | `embankment_m` | Altura de terraplén, para la clase de alcantarilla (terraplén ≥ 10 m cuenta como sección mayor) |
 | `Q` | Caudales a mano, solo si no hay `adopted.design_flow` |
+| `fromReach` | `{ station, tailwaterSection?, tailwaterSlope? }` (§4.11): la alcantarilla sobre el tramo. El radier de entrada es el fondo del tramo en `station` (interpolado entre las cotas mínimas de las secciones) y la salida, la altura normal en la sección `tailwaterSection` (sus puntos y el n del cauce; pendiente `tailwaterSlope` o la media del lecho), salvo que se dé `tailwater`. La op entrega además `cases[].invertIn_m`, `invertOut_m`, `hwElev`, `twElev`, el valor `hw_elev_<caso>` y `result.culvert.fromReach` |
 
 - **Caudales:** de la corrida `design_flow` adoptada en `adopted.design_flow` (se comprueban sus hashes): `q_design_T<T>` para el T de diseño y de verificación que da la Tabla 3.702.2.B a la estructura y a `return_period.culvertClass`.
 - **Hidráulica** (MC-V3 3.703.3, tomado de HDS-5):
@@ -367,6 +370,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 - **Tablero:** `lowChord_m` y `deckTop_m` escalares, o `deck: [{ s, low, high }]` con el bajo viga y la rasante a lo ancho de la sección (estaciones repetidas = escalones, como el tablero de HEC-RAS). Donde el bajo viga toca el terreno (terraplén, estribos) la sección del puente se cierra; lo demás es el vano (`result.bridge.opening`). Sin escalares, el bajo viga es el menor del vano y la rasante la menor del tablero; `deckLength_m` es el ancho del tablero sobre la sección.
 - **Otros puentes del tramo** (puente gemelo de una doble calzada, puente antiguo): `sections[i].otherBridge: { deck | lowChord_m + deckTop_m, piers?, deckLength_m? }`. Entran al eje hidráulico igual que el puente (tablero, pilas, presión y vertedero), pero no se verifican; `result.cases[].otherBridges` trae su nivel y revancha. Alerta `other_bridges`.
 - **Áreas inefectivas:** `sections[i].ineffective: { left?: { s, elev }, right?: { s, elev } }`: bajo `elev`, la sección conduce solo entre `left.s` y `right.s` (almacena, no conduce). koi-flow admite una cota de activación por sección: con cotas distintas a cada lado se usa la mayor (`ineffective_one_trigger`).
+- **Secciones del tramo** (`fromReach: { bridgeSection }`, §4.11): las secciones salen de `inputs.reach` al correr (estación, puntos, bancos, n, áreas inefectivas, otros puentes), la de id `bridgeSection` es la del puente y `n` es el de `inputs.bridge` o el del tramo. `result.bridge.fromReach` registra cada sección con su fuente y procedencia, y las alertas `sections_surface_dem` (secciones del DEM de superficie: solo trazado), `section_geometry_stale` (la línea se movió después de cortar la geometría) y `sections_manual`. `result.cases[].profile[].bed` es la cota mínima de cada sección.
 - **Importar un modelo HEC-RAS:** `nxh import hecras` (§1), con `engine/src/import/hecras.js`, lee la geometría (`*.g##`) y el flujo permanente (`*.f##`) en texto y arma `inputs.bridge`: estaciones desde los largos del cauce (las RS de HEC-RAS decrecen hacia aguas abajo), n por subsección, bordes, áreas inefectivas, obstrucciones bloqueadas (se suben al terreno), tablero y pilas por la cara aguas arriba, el puente elegido como `bridge` y los demás como `otherBridge` (sección a media losa con el terreno de la sección aguas arriba), Cc/Ce, Q del perfil elegido y borde aguas abajo. Lo que no representa (largos de planicie distintos del cauce, Cc/Ce o Q variables por sección, diques, caras de tablero distintas) lo devuelve en `notes`. No trae forma de pilas, estribos ni lecho: los completa el ingeniero.
 - **Revancha** (`result.checks`): bajo viga − nivel de agua ≥ 1,0 m con el caudal de diseño (nota 3 de la Tabla 3.702.2.B) y ≥ 0,30 m con el de verificación (nota 4).
 - **Socavación con el mismo T** (nota 1), en la sección del puente, con el lecho en aguas claras y transporte incipiente (la condición más desfavorable, 3.707.401):
@@ -375,7 +379,7 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
   - **Estribos** (3.707.403): Melville y Liu (U. de Chile), con Kφ de Froelich, KF de la Tabla 3.707.403.B y KI = V/Vc (Vc de Neill). Con Froude ≥ 0,7 se toma Melville; si no, la mayor.
   - En cada pila, la socavación total es la general de su franja más la local, y se informa la cota de lecho resultante.
 - **Valores** (`<caso>` = `design` o `verification`): `q_`, `wse_`, `freeboard_`, `velocity_`, `scour_general_ll_`, `scour_general_neill_`, `scour_pier<i>_local_`, `scour_pier<i>_total_`, `scour_abutment_<lado>_`. `result.cases` trae el perfil completo, las franjas con su socavación y el detalle por pila y estribo.
-- **Alertas:** `flows_manual`, `no_verification_flow`, `downstream_normal_depth`, `downstream_flat_bed`, `single_n`, `other_bridges`, `ineffective_one_trigger`, `pressure_flow`, `overtopping`, `pier_froude_between`, `pier_no_scour`, `neill_not_cohesive`, `no_hecras_check`.
+- **Alertas:** `flows_manual`, `no_verification_flow`, `downstream_normal_depth`, `downstream_flat_bed`, `single_n`, `sections_surface_dem`, `section_geometry_stale`, `sections_manual`, `other_bridges`, `ineffective_one_trigger`, `pressure_flow`, `overtopping`, `pier_froude_between`, `pier_no_scour`, `neill_not_cohesive`, `no_hecras_check`.
 - La cota de socavación de diseño (y con ella la de fundación) la adopta el ingeniero.
 
 **Validación:** el paso estándar reproduce dentro de 1 cm una integración independiente (Runge-Kutta) de la ecuación de flujo gradualmente variado en 3 km de remanso. Kd reproduce la Tabla 3.707.402.D y Kφ la columna de Froelich de la Tabla 3.707.403.A; las demás fórmulas se comprueban a mano. El eje se contrastó con cuatro modelos HEC-RAS reales de cruces con puentes gemelos (privados, importados con `hecras.js`, flujo subcrítico, método de energía): con el borde aguas abajo, el puente gemelo y el tablero del modelo, el nivel difiere a lo más 4 cm en todas las secciones y en la cara aguas arriba de los puentes (media 1 a 2 cm). Lo que queda se atribuye a que koi-flow promedia Sf aritméticamente (HEC-RAS, por defecto, por conducción media) y a que el puente es una sola sección (HEC-RAS usa dos internas). La socavación no se iguala: HEC-RAS usa CSU/HEC-18 en pilas, Froehlich en estribos y Laursen en contracción.
@@ -404,6 +408,52 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 - Un punto en el exutorio (o en `site`), con la cuenca (polígono y morfometría con las claves de koi-flow), el cauce principal como capa importada, la estación fluviométrica como referencia y, en `contexto.resultados.nxh_<etapa>`, los valores de cada corrida con método, fuente y `runId`. `reg.nxh` lleva las corridas y el contrato.
 - La op relee el archivo con el lector de koi-flow antes de entregarlo. Alerta: `no_basin`.
 - Probado abriendo el `.koi` del Pupío en la app koi-flow: cuenca, cauce, estación y resultados aparecen en el mapa.
+
+### 4.11 Tramo, secciones y `profiles`
+
+El ingeniero traza en el mapa el tramo del cauce y sus secciones, y la hidráulica del puente o la alcantarilla se calcula sobre ellas (`fromReach` en §4.7 y §4.8). Todo queda en el caso, y cada geometría dice de dónde salió.
+
+```json
+"reach": {
+  "axis": [[-71.0731, -31.9500], [-71.0745, -31.9512]],
+  "n": { "left": 0.05, "channel": 0.035, "right": 0.05 },
+  "axisFrom": { "file": ".nxh/inputs/3fa2…/eje.kmz", "sha256": "…", "layer": "Eje", "feature": 0, "crs": "EPSG:4326 (KML)" },
+  "sections": [
+    { "id": "S1", "station": 0, "line": [[-71.0735, -31.9497], [-71.0727, -31.9503]],
+      "pts": [{ "s": 0, "z": 104.2 }, …], "banks": [22, 41], "n": 0.04,
+      "source": "survey", "provenance": { "runId": "…", "file": ".nxh/inputs/…/topo.csv", "sha256": "…", "crs": "EPSG:32719", "buffer_m": 2, "points": 31, "max_gap_m": 4.1 } },
+    { "id": "S2", "station": 120, "line": [ … ], "source": "dem", "pts": [ … ],
+      "provenance": { "runId": "…", "dem": "Copernicus DEM GLO-30 (AWS Open Data)", "cell_m": 30, "crs": "EPSG:32719", "sha256": "…", "layoutOnly": true } }
+  ]
+},
+"profiles": { "source": "survey", "sections": ["S1", "S2"], "survey": { "file": ".nxh/inputs/…/topo.csv", "crs": "EPSG:32719", "buffer_m": 2 } },
+"bridge": { "fromReach": { "bridgeSection": "S2" }, "lowChord_m": 104.5, "deckTop_m": 105.6, … }
+```
+
+| Campo | Significado |
+|---|---|
+| `reach.axis` | Eje del cauce, vértices `[lon, lat]` WGS84 **de aguas arriba a aguas abajo** |
+| `reach.n` | n de Manning del tramo (número, `{ left, channel, right }` o `[{ s, n }]`); rige donde la sección no trae el suyo |
+| `reach.sections[]` | Ordenadas por `station` creciente, sin repetir. `id`: 1–32 caracteres `A–Z 0–9 _ . + -` |
+| `station` | m a lo largo del eje hasta donde la línea lo cruza (o hasta la proyección de su punto medio). Las calcula el visor; las secciones de un modelo HEC-RAS conservan las del modelo (largos del cauce) |
+| `line` | ≥ 2 puntos `[lon, lat]` **de la ribera izquierda a la derecha mirando hacia aguas abajo** (convención de HEC-RAS); `s` se mide desde su primer punto |
+| `pts`, `banks`, `n`, `ineffective`, `otherBridge`, `name` | Como las secciones de `inputs.bridge` (§4.8) |
+| `source` | `dem` (GLO-30), `project_dem`, `survey`, `hecras` o `manual`. Obligatorio con `pts` |
+| `provenance` | De dónde salió la geometría: la corrida `profiles` (DEM con nombre, celda, CRS y SHA-256 de la ventana leída; levantamiento con archivo, SHA-256, CRS, buffer, puntos y hueco máximo), el modelo HEC-RAS (`file`, `sha256`, `rs`, `placed`: `cut_line` o `axis_station`) o la edición a mano (`at`, `editedFrom` con la procedencia anterior). `stale: true` si la línea se movió después de cortarla |
+| `lineFrom`, `axisFrom` | Línea o eje importados de un archivo GIS: archivo, SHA-256, capa, elemento y CRS |
+
+**Unidades y proyección.** Estaciones, anchos y distancias se miden en UTM (WGS84, serie de Krüger, error bajo 1 mm) en el huso del primer vértice del eje; `engine/src/reach/geo.js` es el mismo archivo en el motor y en el visor.
+
+**Op `profiles`.** Corta el terreno en las líneas de las secciones (`profiles.sections`, por defecto todas). No escribe el caso: `nxh reach apply <runId>` o el visor escriben los puntos en `inputs.reach` con la corrida como procedencia (una sección cuya línea cambió después de la corrida no se escribe).
+- `source: "dem"` (por defecto): el DEM de `profiles.dem` o, si falta, el de `inputs.watershed.dem` (GLO-30 o el GeoTIFF del proyecto), con los proveedores y el caché de `watershed` (`engine/py/profiles.py`): una ventana GLO-30 guardada por una corrida de cuenca que cubra las líneas se reusa tal cual. Interpolación bilineal entre centros de celda cada `step_m` (media celda por defecto), hasta 500 puntos por sección; los puntos sin dato quedan fuera (`dem_nodata`). `result.dem` trae nombre, celda, CRS, ventana, el SHA-256 de la ventana leída y, con DEM del proyecto, el del archivo. **Un DEM de superficie no ve el cauce bajo el agua**: con GLO-30 o celda mayor que 5 m la corrida es `layoutOnly` y levanta `surface_dem_layout_only` (los perfiles sirven para trazar el tramo y ubicar las secciones, no para la hidráulica); con un DEM más fino, `dem_no_bathymetry`.
+- `source: "survey"`: puntos de `survey.file` (relativo al caso): tabla CSV/TXT (`;`, tab, `,` o espacios; coma decimal con `;` o tab) o la primera hoja de un .xlsx, con encabezado `x/este`, `y/norte`, `z/cota` (o `lon`, `lat`, `z`) o `columns { x, y, z }` (índices desde 0) y `crs` (`EPSG:327zz/326zz`, SIRGAS-Chile `5361/5362`, `"UTM 19S"`; PSAD56 y SAD69 se rechazan); o los puntos de un KML/KMZ/shapefile (`layer`, y `zField` si la cota está en un atributo y no en la coordenada z). Cada sección toma los puntos a menos de `buffer_m` (5 m por defecto) de su línea y entre sus extremos, proyectados sobre ella y ordenados por `s`; de dos puntos a menos de 1 cm queda el más cercano a la línea. `result.sections[]` trae `n_points`, `max_gap_m` (incluye los extremos), `coverage` y `mean_offset_m`; `result.survey` el archivo, su SHA-256, CRS, puntos leídos y descartados. Alertas: `survey_section_empty` (menos de 3 puntos: la sección no se corta), `survey_gap` (hueco mayor que 10 m y que el 25 % del largo), `survey_rows_skipped`, `survey_assumption`.
+- **Valores:** `n_sections`, `dem_cell` (con DEM) y `zmin_<id>` por sección.
+
+**Archivos GIS** (`engine/src/import/gis.js`, sin dependencias): KML y KMZ (Placemark con Point, LineString, Polygon y MultiGeometry; una capa por carpeta; atributos de ExtendedData), shapefile suelto (.shp + .dbf + .prj) o en un .zip (Point/PointZ/MultiPoint, PolyLine(Z), Polygon(Z); de un elemento de varias partes se usa la primera). La proyección sale del .prj (WGS84 o SIRGAS geográficas o UTM; PSAD56/SAD69 se detectan y se rechazan) o, sin .prj, de `crs` (sin .prj y con coordenadas en grados se suponen geográficas, con aviso). En el visor cada capa se usa como eje, líneas de sección (se ordenan ribera izquierda primero), puntos topográficos (para cortar las secciones), exutorio (§4.1) o cuenca (`boundary`).
+
+**Modelo HEC-RAS** (`hecrasReachCase` en `engine/src/import/hecras.js`): la geometría (`*.gNN`) va a `inputs.reach` con las estaciones del modelo. Si trae líneas de corte (`XS GIS Cut Line`) y su `crs`, cada sección va sobre su línea y el eje sobre la línea del río (`Reach XY`; si falta, por el centro de las líneas de corte). Si no, cada sección va perpendicular al eje ya dibujado, en su estación, tan ancha como sus puntos y con el centro de sus bancos (o su punto más bajo) sobre el eje. El puente va perpendicular al eje en su estación. `inputs.bridge` queda con `fromReach` y el tablero, las pilas, Cc/Ce, Q y borde del modelo.
+
+**Visor** (`nxh map`, §1): modo **Tramo** (dibujar y editar el eje con su sentido y sus estaciones; secciones automáticas cada N m con ancho W, o una a una; mover, girar, alargar y borrar secciones; cortar la geometría del DEM o de un levantamiento; tabla de puntos a mano; bancos con un clic en el gráfico de la sección, n por subsección y áreas inefectivas) y modo **Estructura** (puente sobre una sección del tramo: bajo viga, rasante, largo del tablero, pilas, estribos, lecho, borde aguas abajo, Q; o alcantarilla sobre el eje: forma, dimensiones, conductos, largo, pendiente, entrada, material, SAP, clase, sección de salida, Q), con los caudales de la corrida `design_flow` adoptada. «Correr» llama a la op y muestra el perfil longitudinal (lecho, nivel y energía de diseño y verificación, tablero o alcantarilla con la carga a la entrada), el nivel en cada sección, las verificaciones y las alertas; la corrida se adopta con su justificación. Un cambio de puntos hecho en la página queda `manual` con la procedencia anterior; la página no puede escribir la procedencia.
 
 ## 5. Respuesta de `run`
 
@@ -440,7 +490,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 ## 7. Externos
 
 - **koi-flow** está fijado como submódulo en `vendor/koi-flow`. El manifiesto registra el commit en uso y si coincide con el fijado.
-- **Python** (solo `watershed`): pysheds, rasterio, shapely y pyproj, con las versiones de `engine/py/requirements.txt`. El motor usa `NXH_PYTHON` si está definido; si no, `.venv` del repo; si no, `python`. El manifiesto registra la versión de Python y de cada paquete.
+- **Python** (`watershed` y `profiles` con DEM): pysheds, rasterio, shapely y pyproj, con las versiones de `engine/py/requirements.txt`. El motor usa `NXH_PYTHON` si está definido; si no, `.venv` del repo; si no, `python`. El manifiesto registra la versión de Python y de cada paquete.
 - **Copernicus DEM GLO-30** se lee desde AWS Open Data y se guarda en `<carpeta del caso>/.nxh/cache/`. El resultado lleva su atribución.
 - **Datos DGA** (`stations`, `streamflow`, `rainfall.dgaStation`): el motor los descarga solo, sin intervención.
   - **Historia:** compilación CR2 de los registros DGA (`cr2_prDaily_2020`, `cr2_qflxDaily_2020`, hasta marzo de 2020), un ZIP por variable desde https://www.cr2.cl.
@@ -451,6 +501,14 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 - Desde aquí koi-flow no se modifica. Una corrección suya se hace en su repo y llega aquí subiendo el commit fijado.
 
 ## 8. Registro de cambios
+
+- **0.13.0** (2026-12-01):
+  - `inputs.reach` (§4.11): eje y secciones del tramo dibujados en el mapa, con la fuente y la procedencia de cada geometría. Op `profiles`: perfiles cortados del DEM (GLO-30 del mismo caché que `watershed`, o el del proyecto; marcados `layoutOnly` con un DEM de superficie) o de un levantamiento (CSV, XLSX, KML/KMZ, shapefile).
+  - `bridge` acepta `fromReach: { bridgeSection }` y `culvert` `fromReach: { station, tailwaterSection? }`: leen las secciones del tramo al correr, con las alertas `sections_surface_dem`, `section_geometry_stale` y `sections_manual`; la alcantarilla entrega la carga a la entrada como cota (`hw_elev_<caso>`). `bridge` agrega `profile[].bed`. `report` revisa el tramo en la cadena (`stale_run`) y muestra la procedencia de las secciones.
+  - Importación de KML, KMZ y shapefiles (eje, secciones, puntos topográficos, exutorio y cuenca, con archivo, capa, elemento y CRS en el caso) y de las líneas de corte GIS de un modelo HEC-RAS (`nxh import hecras --to-reach`). CLI `nxh reach apply`.
+  - `nxh map`: modos Tramo y Estructura (§1, §4.11); `/api/adopt` adopta también corridas de puente y alcantarilla.
+  - Campos opcionales: los casos anteriores no cambian.
+
 
 - **0.12.0** (2026-12-01):
   - `watershed` entrega la red D8 del DEM de la ventana de ruteo final (`streams.geojson`, rol `streams`, y `result.network` con el umbral adaptativo y la ventana), también en modo `boundary`.

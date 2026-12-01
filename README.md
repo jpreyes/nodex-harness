@@ -40,12 +40,15 @@ npm test
 node cli/nxh.js capabilities
 node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
 node cli/nxh.js run watershed examples/puente-pupio.hidro.json
-node cli/nxh.js map examples/puente-pupio.hidro.json            # red del DEM, cuenca y exutorio en el navegador
+node cli/nxh.js map examples/puente-pupio.hidro.json            # red del DEM, cuenca, exutorio, tramo y estructura en el navegador
 node cli/nxh.js run return_period examples/puente-pupio.hidro.json
 node cli/nxh.js run rainfall examples/puente-pupio.hidro.json
 node cli/nxh.js run stations examples/puente-pupio.hidro.json
 node cli/nxh.js run streamflow examples/puente-pupio.hidro.json
 node cli/nxh.js import hecras modelo.g01 --flow modelo.f01 --bridge 452 --out puente.hidro.json
+node cli/nxh.js import hecras modelo.g01 --flow modelo.f01 --to-reach --crs EPSG:32719 --out puente.hidro.json
+node cli/nxh.js run profiles puente.hidro.json                   # perfiles de las secciones del tramo (DEM o levantamiento)
+node cli/nxh.js reach apply <runId> --case puente.hidro.json     # los puntos de esa corrida al tramo, con su procedencia
 ```
 
 Para el caudal de diseño, el ingeniero adopta la cuenca en el caso (`adopted.watershed` con el `runId` de la corrida de cuenca y una justificación) y corre `design_flow`. La op aplica el método que el MC-V3 asigna según el área (Racional bajo 25 km², hidrograma unitario sintético tipo Linsley entre 25 y 4.500 km²), calcula el Tc con las cuatro fórmulas de la Tabla 3.702.501.A y muestra Verni-King y DGA-AC como contraste. El caudal de diseño lo adopta el ingeniero.
@@ -59,6 +62,8 @@ La memoria hidráulica sale con `report`: lee las corridas adoptadas en el caso 
 La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
 
 Los cauces del DEM no siempre calzan con el río real, y el exutorio de la cuenca tiene que estar sobre una línea de flujo del DEM. Cada corrida de cuenca deja la red D8 del DEM en `streams.geojson`, y `nxh map <caso>` la muestra sobre la imagen satelital junto con la cuenca, el cauce principal y el exutorio. El ingeniero hace clic sobre una línea de flujo del DEM, ve su área aportante y fija ahí el exutorio: el visor escribe `inputs.watershed.outlet` con la ventana de ruteo de esa red (`window_km`, `window_center`), así que la nueva corrida usa la misma red D8, sin snap. Si el punto no está sobre un cauce, la corrida falla y el caso queda como estaba. Desde el mismo visor se adopta la cuenca con su justificación. El servidor escucha solo en 127.0.0.1 y no escribe nada fuera del caso y de sus corridas.
+
+**Tramo y estructura en el mapa.** En `nxh map <caso>`, el modo **Tramo** deja dibujar el eje del cauce (de aguas arriba a aguas abajo, con su sentido y estaciones), colocar secciones perpendiculares cada N m o una a una, moverlas, girarlas y alargarlas, y darles geometría: cortada del DEM (GLO-30 o el del proyecto; con un DEM de superficie queda marcada «solo trazado», porque no ve el cauce bajo el agua), de un levantamiento (CSV o XLSX con x, y, z en UTM o lon, lat, z; o los puntos de un KML/KMZ/shapefile), de un modelo HEC-RAS (sobre sus líneas de corte GIS o sobre el eje por estación) o a mano en una tabla. En el gráfico de cada sección se fijan los bancos con un clic, el n por subsección y las áreas inefectivas. El botón «Importar KMZ/KML/shape» muestra las capas del archivo y deja usar cada una como eje, líneas de sección, puntos topográficos, exutorio (sobre un cauce del DEM) o cuenca. El modo **Estructura** llena el puente (sección del puente, bajo viga, rasante, pilas, estribos, lecho, borde aguas abajo) o la alcantarilla (estación en el eje, forma, dimensiones, entrada, SAP, sección de salida), con los caudales adoptados; «Correr» ejecuta `bridge` o `culvert` y muestra el perfil longitudinal, el nivel en cada sección, las verificaciones y las alertas, y la corrida se adopta con su justificación. Todo queda en el caso (`inputs.reach`, `inputs.bridge.fromReach`, `inputs.culvert.fromReach`), cada geometría con su procedencia (corrida, archivo con su huella, capa y CRS), y los archivos subidos en `.nxh/inputs/` (§4.11 del contrato).
 
 `return_period` lee la Tabla 3.702.2.B según el tipo de obra y la categoría de ruta. `rainfall` entrega la lluvia de diseño y la curva IDF con las tablas de 3.702.4 del MC-V3 2019 (36 estaciones pluviográficas, coeficientes de duración y de frecuencia, Bell bajo 1 h), o desde una serie diaria de una estación pluviométrica, por año hidrológico y con filtro de completitud. Las tablas están en `engine/data/mc-v3-2019.json`, extraídas del PDF del Manual con `scripts/extract-mc-tables.py`. La edición 2025 del Manual todavía no está revisada.
 
@@ -78,7 +83,7 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 
 ## Estado
 
-Harness hidráulico, contrato v0.12.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `nxh import hecras` (geometría y flujo permanente → `inputs.bridge` del caso).
+Harness hidráulico, contrato v0.13.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `profiles` (secciones del tramo), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `nxh import hecras` (geometría y flujo permanente → `inputs.bridge` del caso, o al tramo con `--to-reach`). El tramo del cauce y sus secciones se trazan en el mapa con `nxh map` y la op `profiles` (§4.11).
 
 ## Licencia
 
