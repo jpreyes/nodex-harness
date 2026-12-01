@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.6.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.7.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.6.0",
+  "contractVersion": "0.7.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -92,8 +92,9 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 | `streamflow` | 0.4.0 | Ver §4.5 | Caudales máximos medios diarios de una estación fluviométrica DGA: serie por año hidrológico y análisis de frecuencia |
 | `design_flow` | 0.5.0 | Ver §4.6 | Caudal de diseño con el método que el MC-V3 asigna según el área (Racional o hidrograma unitario sintético), con Tc por las cuatro fórmulas y los métodos DGA como contraste |
 | `culvert` | 0.6.0 | Ver §4.7 | Alcantarilla: carga a la entrada por control de entrada y de salida, velocidad de salida y verificaciones del MC-V3 para los caudales de diseño y verificación |
+| `bridge` | 0.7.0 | Ver §4.8 | Puente: eje hidráulico 1D con presión y vertedero, revancha de diseño y verificación, y socavación general, en pilas y en estribos con el mismo T |
 
-Ops planificadas, todavía fuera del contrato: `bridge` (puente y socavación) y `report` (memoria DOCX).
+Ops planificadas, todavía fuera del contrato: `report` (memoria DOCX).
 
 ### 4.1 `watershed`
 
@@ -286,6 +287,42 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 
 **Validación:** el polinomio se comprueba a mano. El control de entrada coincide dentro de 2 % con la otra formulación de la FHWA (ecuaciones de nomograma de HDS-5, Apéndice A) en tubos de hormigón, metal corrugado con muro y cajón con alas a 90°. El control de salida y la altura crítica se comprueban con sus expresiones cerradas. HY-8 usa los mismos polinomios de la FHWA para el control de entrada; **todavía no hay un caso corrido en HY-8 para contrastar el control de salida**.
 
+### 4.8 `bridge`
+
+```json
+"adopted": { "design_flow": { "runId": "…", "justification": "…" } },
+"inputs": {
+  "bridge": {
+    "sections": [
+      { "station": 0,   "pts": [{ "s": 0, "z": 106 }, { "s": 30, "z": 100 }, { "s": 60, "z": 100 }, { "s": 90, "z": 106 }] },
+      { "station": 200, "pts": [ … ], "bridge": true },
+      { "station": 400, "pts": [ … ] }
+    ],
+    "n": 0.035,
+    "lowChord_m": 104.5, "deckTop_m": 105.6, "deckLength_m": 60,
+    "piers": [{ "s": 45, "width_m": 1.2, "length_m": 6, "shape": "rectangular_redondeado", "skew_deg": 0 }],
+    "abutments": [{ "side": "left", "length_m": 8, "type": "talud_1.5_1", "skew_deg": 90 }],
+    "bed": { "D50_mm": 25, "D84_mm": 80 },
+    "downstream": { "slope": 0.002 },
+    "Q": { "design": 180, "verification": 240 }
+  }
+}
+```
+
+- **Caudales:** de la corrida `design_flow` adoptada, con el T de diseño y de verificación de puentes de la Tabla 3.702.2.B (200/300 en carreteras, 100/150 en caminos). Sin corrida, `Q` a mano (`flows_manual`).
+- **Eje hidráulico:** flujo permanente 1D por paso estándar, con pérdidas por fricción, contracción (`Cc`, por defecto 0,1) y expansión (`Ce`, 0,3), del módulo `remanso.js` de koi-flow. Las secciones van ordenadas con la estación creciendo hacia aguas abajo; una es la del puente. Las pilas se restan de esa sección como bloques sólidos (método de energía). Si el agua alcanza el bajo viga, la cota aguas arriba sale de la rutina de presión y vertedero de koi-flow (`puente_presion.js`). Borde aguas abajo: `downstream.wse_m`, o altura normal con la pendiente media del lecho. Un solo n para el tramo (`single_n`).
+- **Revancha** (`result.checks`): bajo viga − nivel de agua ≥ 1,0 m con el caudal de diseño (nota 3 de la Tabla 3.702.2.B) y ≥ 0,30 m con el de verificación (nota 4).
+- **Socavación con el mismo T** (nota 1), en la sección del puente, con el lecho en aguas claras y transporte incipiente (la condición más desfavorable, 3.707.401):
+  - **General**, por franjas de igual ancho con el caudal unitario de la ec. 3.707.405(2).6: Lischtvan-Lebediev (ec. 3.707.405(2).7 granular, (2).8 cohesivo; β, X y ψ de las Tablas 3.707.405.A–C) y Neill (ecs. 3.707.405(2).4 y (2).5; no aplica a lechos cohesivos). El MC advierte que Neill da más y que pueden usarse valores intermedios.
+  - **Pilas** (3.707.402): Breusers-Nicollet-Shen o la envolvente experimental según el Froude (bajo 0,5 BNSh, sobre 0,7 EDE, entre ambos la mayor), por K = Ks·Kω·Kg·Kgr·KR·Kd (Tabla 3.707.402.A con el extremo superior del rango salvo que se dé `Ks`; Kω de Froelich; Kg de Johnson con D84/D50; Kgr de Kothyari con `spacing_m`; Kd de Ettema). Con b/D50 < 8 no hay socavación local observable.
+  - **Estribos** (3.707.403): Melville y Liu (U. de Chile), con Kφ de Froelich, KF de la Tabla 3.707.403.B y KI = V/Vc (Vc de Neill). Con Froude ≥ 0,7 se toma Melville; si no, la mayor.
+  - En cada pila, la socavación total es la general de su franja más la local, y se informa la cota de lecho resultante.
+- **Valores** (`<caso>` = `design` o `verification`): `q_`, `wse_`, `freeboard_`, `velocity_`, `scour_general_ll_`, `scour_general_neill_`, `scour_pier<i>_local_`, `scour_pier<i>_total_`, `scour_abutment_<lado>_`. `result.cases` trae el perfil completo, las franjas con su socavación y el detalle por pila y estribo.
+- **Alertas:** `flows_manual`, `no_verification_flow`, `downstream_normal_depth`, `single_n`, `pressure_flow`, `overtopping`, `pier_froude_between`, `pier_no_scour`, `neill_not_cohesive`, `no_hecras_check`.
+- La cota de socavación de diseño (y con ella la de fundación) la adopta el ingeniero.
+
+**Validación:** el paso estándar reproduce dentro de 1 cm una integración independiente (Runge-Kutta) de la ecuación de flujo gradualmente variado en 3 km de remanso. Kd reproduce la Tabla 3.707.402.D y Kφ la columna de Froelich de la Tabla 3.707.403.A; las demás fórmulas se comprueban a mano. **Falta contrastar el eje en el puente con un modelo HEC-RAS del mismo tramo.**
+
 ## 5. Respuesta de `run`
 
 ```json
@@ -333,6 +370,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.7.0** (2026-12-01): op `bridge` (eje 1D con presión y vertedero, revancha, socavación general, en pilas y en estribos). Tablas de 3.707.4 en `engine/data/mc-v3-2019.json`.
 - **0.6.0** (2026-12-01): op `culvert` (HDS-5 según MC-V3 3.703.3, verificaciones de He, velocidad, diámetro mínimo y clase; caudales desde una corrida `design_flow` adoptada). Tablas de 3.703 en `engine/data/mc-v3-2019.json`.
 - **0.5.0** (2026-12-01): op `design_flow` (Tc, Racional, hidrograma unitario sintético Linsley, contraste Verni-King y DGA-AC; cuenca desde una corrida adoptada).
 - **0.4.0** (2026-12-01): ops `stations` y `streamflow`; `rainfall.dgaStation`; descarga automática de datos DGA (CR2 + Explorador).

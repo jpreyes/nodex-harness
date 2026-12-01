@@ -50,6 +50,8 @@ Para el caudal de diseño, el ingeniero adopta la cuenca en el caso (`adopted.wa
 
 La alcantarilla se verifica con `culvert`, que lee los caudales de diseño y verificación de la corrida `design_flow` adoptada (`adopted.design_flow`). Calcula la carga a la entrada por control de entrada (polinomios de la FHWA, Tabla 3.703.303.A) y de salida, la velocidad de salida y las verificaciones del MC-V3: He máximo (Tabla 3.703.301.A, SAP − 0,30 m), velocidad (Tabla 3.703.301.B), diámetro mínimo y clase de alcantarilla. Ejemplo sin cuenca: `node cli/nxh.js run culvert examples/alcantarilla-cajon.hidro.json`.
 
+El puente se verifica con `bridge`: eje hidráulico 1D por paso estándar entre las secciones del cauce (con presión y vertedero si el agua toca el tablero), revancha bajo viga de 1,0 m en diseño y 0,30 m en verificación, y socavación general (Lischtvan-Lebediev y Neill), en pilas y en estribos con el mismo T, según 3.707.4. Ejemplo: `node cli/nxh.js run bridge examples/puente-valle.hidro.json`.
+
 La op `watershed` delinea la cuenca en el punto del caso sobre Copernicus GLO-30, que descarga la primera vez y guarda en `<carpeta del caso>/.nxh/cache/`. También acepta el DEM del proyecto o un polígono dibujado. Entrega los cauces candidatos del snap y marca la cuenca "por verificar" cuando el resultado depende de una decisión del ingeniero (ver §4.1 del contrato).
 
 `return_period` lee la Tabla 3.702.2.B según el tipo de obra y la categoría de ruta. `rainfall` entrega la lluvia de diseño y la curva IDF con las tablas de 3.702.4 del MC-V3 2019 (36 estaciones pluviográficas, coeficientes de duración y de frecuencia, Bell bajo 1 h), o desde una serie diaria de una estación pluviométrica, por año hidrológico y con filtro de completitud. Las tablas están en `engine/data/mc-v3-2019.json`, extraídas del PDF del Manual con `scripts/extract-mc-tables.py`. La edición 2025 del Manual todavía no está revisada.
@@ -68,7 +70,7 @@ Los datos de la DGA se descargan solos: `stations` lista las estaciones pluviom�
 
 ## Estado
 
-Harness hidráulico, contrato v0.6.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño) y `culvert` (alcantarilla). Lo que sigue es el puente.
+Harness hidráulico, contrato v0.7.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla) y `bridge` (puente). Lo que sigue es la memoria hidráulica.
 
 ## Licencia
 

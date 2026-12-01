@@ -3122,5 +3122,367 @@
    ],
    "valid": "satisfactorio para He > 0,75·D (3.703.304(2))"
   }
+ },
+ "scour": {
+  "pier": {
+   "section": "3.707.402",
+   "pdf_pages": [
+    835,
+    836,
+    837,
+    838,
+    839,
+    840
+   ],
+   "equations": {
+    "BNSh": "ec. 3.707.402(1).1: Sc/b = 2·tanh(h/b)",
+    "EDE": "ec. 3.707.402(1).2: Sc/b = 2·(h/b)^0,35 si h/b ≤ 2; 2,5 si h/b > 2",
+    "R": "ec. 3.707.402(1).3: Sc/b = 2·(h/b)^0,35·F^0,43 (F > 0,5)",
+    "K": "ec. 3.707.402(2).2: K = Ks·Kω·Kg·Kgr·KR·Kd"
+   },
+   "recommendation": "F menor o cercano a 0,5: BNSh; F mayor que 0,7: EDE (3.707.402(1))",
+   "Ks": {
+    "table": "Tabla 3.707.402.A",
+    "rows": {
+     "lenticular": [
+      0.7,
+      0.8
+     ],
+     "eliptica": [
+      0.6,
+      0.8
+     ],
+     "circular": [
+      1.0,
+      1.0
+     ],
+     "rectangular": [
+      1.0,
+      1.2
+     ],
+     "rectangular_semicircular": [
+      0.9,
+      0.9
+     ],
+     "rectangular_redondeado": [
+      1.01,
+      1.01
+     ],
+     "nariz_semicircular_cola_triangular": [
+      0.86,
+      0.86
+     ],
+     "rectangular_nariz_triangular": [
+      0.65,
+      0.76
+     ],
+     "piramidal_angostandose": [
+      0.76,
+      0.76
+     ],
+     "piramidal_invertida": [
+      1.2,
+      1.2
+     ]
+    }
+   },
+   "Kw": "ec. 3.707.402(2).3 (Froelich): Kω = (cos ω + (L/b)·sen ω)^0,62",
+   "Kg": "ec. 3.707.402(2).4 (Johnson): Kg = σg^−0,24, σg = D84/D50",
+   "Kgr": {
+    "table": "Tabla 3.707.402.B",
+    "kothyari": "ec. 3.707.402(2).5: Kgr = ((e − b)/e)^−0,3, pilas alineadas perpendiculares al flujo, e > b"
+   },
+   "KR_circular": {
+    "table": "Tabla 3.707.402.C",
+    "b_star_over_b": [
+     1.0,
+     1.3,
+     1.5,
+     1.7,
+     2.0,
+     2.5
+    ],
+    "KR": [
+     1.0,
+     1.03,
+     1.04,
+     1.05,
+     1.06,
+     1.06
+    ]
+   },
+   "Kd": {
+    "ettema": "ec. 3.707.402(2).7: Kd = 0,25·ln(2,24·b/D50) para b/D50 < 25; 1 si mayor",
+    "chiew_melville": "ec. 3.707.402(2).8: Kd = 0,398·ln(b/D50) − 0,034·ln²(b/D50) para 1 < b/D50 < 50; 1 si ≥ 50",
+    "table": "Tabla 3.707.402.D",
+    "b_over_D50": [
+     8,
+     10,
+     15,
+     20,
+     25,
+     30,
+     50
+    ],
+    "ettema_values": [
+     0.72,
+     0.77,
+     0.87,
+     0.94,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "chiew_melville_values": [
+     0.68,
+     0.74,
+     0.83,
+     0.89,
+     0.93,
+     0.96,
+     1.0
+    ],
+    "no_scour_below_b_over_D50": 8
+   }
+  },
+  "abutment": {
+   "section": "3.707.403",
+   "pdf_pages": [
+    841,
+    842,
+    843,
+    844
+   ],
+   "equations": {
+    "Melville": "ec. 3.707.403(1).1: Se/h = Kφ·KF·Kh·Kσ·KI; ec. 3.707.403(2).2: Kφ·KF·Kh = 2·KF·L/h (L/h < 1); 2·KF·Kφ·(L/h)^0,5 (1 ≤ L/h < 25); 10·Kφ (L/h ≥ 25)",
+    "LUCh": "ec. 3.707.403(2).3 (Liu, U. de Chile): Kh = 2,4·(L/h)^0,4·F^0,33 (L/h < 25); 4,0·F^0,33 (L/h ≥ 25)",
+    "KI": "ec. 3.707.403(2).4: KI = V/Vc si V/Vc < 1; 1 si no",
+    "Kphi": "ec. 3.707.403(2).1 (Froelich): Kφ = (φ/90)^−0,13"
+   },
+   "recommendation": "privilegiar Melville cuando F ≥ 0,7–0,9; Kσ = 1 (criterio conservador)",
+   "Kphi_table": {
+    "table": "Tabla 3.707.403.A",
+    "phi_deg": [
+     30,
+     60,
+     90,
+     120,
+     150
+    ],
+    "Kphi": [
+     1.1,
+     1.05,
+     1.0,
+     0.98,
+     0.9
+    ],
+    "froelich": [
+     1.15,
+     1.05,
+     1.0,
+     0.96,
+     0.94
+    ]
+   },
+   "KF": {
+    "table": "Tabla 3.707.403.B",
+    "rows": {
+     "pared_vertical": 1.0,
+     "pared_vertical_nariz_semicircular": 0.75,
+     "pared_vertical_alas_tendidas": 0.75,
+     "talud_1_2": 0.6,
+     "talud_1_1": 0.5,
+     "talud_1.5_1": 0.45,
+     "talud_2_1": 0.3
+    }
+   }
+  },
+  "general": {
+   "section": "3.707.405",
+   "pdf_pages": [
+    853,
+    854,
+    855,
+    856,
+    857,
+    858
+   ],
+   "neill": {
+    "fine": "ec. 3.707.405(2).4: hcj·ln(12·hcj/ks) = qj/(0,787·√(g·D))",
+    "coarse": "ec. 3.707.405(2).5: hcj = (qj/(1,81·√g·D^0,33))^0,855",
+    "critical_velocity": [
+     "ec. 3.707.405(2).1: Vc/√(g·hc) = 0,787·(hc/D)^−0,5·ln(12·hc/ks)",
+     "ec. 3.707.405(2).2: Vc/√(g·hc) = 1,81·(hc/D)^−0,33"
+    ],
+    "note": "finos: ks = D65, D = D50 o Dm; gruesos de granulometría extendida: D = D84, D90 o D95; no aplica a lechos cohesivos"
+   },
+   "strip_flow": "ec. 3.707.405(2).6: qj = (1/Bj)·(Ωj/Ω)·(Rj/R)^(2/3)·(n/nj)·Q",
+   "lischtvan": {
+    "non_cohesive": "ec. 3.707.405(2).7: hj = (qj/(0,68·β·D^0,28·ψ))^(1/(X+1)), D en mm",
+    "cohesive": "ec. 3.707.405(2).8: hj = (qj/(0,60·β·γs^1,18·ψ))^(1/(X+1))",
+    "multiple_subsections": "ec. 3.707.405(2).9: hj = (qj/Vc1)^0,536"
+   },
+   "beta": {
+    "table": "Tabla 3.707.405.A",
+    "T": [
+     2,
+     5,
+     10,
+     20,
+     50,
+     100,
+     500,
+     1000
+    ],
+    "beta": [
+     0.82,
+     0.86,
+     0.9,
+     0.94,
+     0.97,
+     1.0,
+     1.05,
+     1.07
+    ]
+   },
+   "psi": {
+    "table": "Tabla 3.707.405.B",
+    "gamma_mix": [
+     1.05,
+     1.1,
+     1.15,
+     1.2,
+     1.25,
+     1.3,
+     1.35,
+     1.4
+    ],
+    "psi": [
+     1.08,
+     1.13,
+     1.2,
+     1.27,
+     1.34,
+     1.42,
+     1.5,
+     1.6
+    ]
+   },
+   "X": {
+    "table": "Tabla 3.707.405.C",
+    "non_cohesive_d_mm": [
+     0.05,
+     0.15,
+     0.5,
+     1.0,
+     1.5,
+     2.5,
+     4.0,
+     6.0,
+     8.0,
+     10.0,
+     15.0,
+     20.0,
+     25.0,
+     40.0,
+     60.0,
+     90.0,
+     140.0,
+     190.0,
+     250.0,
+     310.0,
+     370.0,
+     470.0,
+     570.0,
+     750.0,
+     1000.0
+    ],
+    "non_cohesive_X": [
+     0.43,
+     0.42,
+     0.41,
+     0.4,
+     0.39,
+     0.38,
+     0.37,
+     0.36,
+     0.35,
+     0.34,
+     0.33,
+     0.32,
+     0.31,
+     0.3,
+     0.29,
+     0.28,
+     0.27,
+     0.26,
+     0.25,
+     0.24,
+     0.23,
+     0.22,
+     0.21,
+     0.2,
+     0.19
+    ],
+    "cohesive_gamma": [
+     0.8,
+     0.83,
+     0.86,
+     0.88,
+     0.9,
+     0.93,
+     0.96,
+     0.98,
+     1.0,
+     1.04,
+     1.08,
+     1.12,
+     1.16,
+     1.2,
+     1.24,
+     1.28,
+     1.34,
+     1.4,
+     1.46,
+     1.52,
+     1.58,
+     1.64,
+     1.71,
+     1.8,
+     1.89,
+     2.0
+    ],
+    "cohesive_X": [
+     0.52,
+     0.51,
+     0.5,
+     0.49,
+     0.48,
+     0.47,
+     0.46,
+     0.45,
+     0.44,
+     0.43,
+     0.42,
+     0.41,
+     0.4,
+     0.39,
+     0.38,
+     0.37,
+     0.36,
+     0.35,
+     0.34,
+     0.33,
+     0.32,
+     0.31,
+     0.3,
+     0.29,
+     0.28,
+     0.27
+    ],
+    "note": "la tabla impresa repite γs = 1,20 para X = 0,39 y X = 0,38; para el segundo se toma 1,24, que sigue la progresión de la columna"
+   },
+   "recommendation": "Neill suele dar socavaciones mayores que Lischtvan-Lebediev; puede ser aconsejable usar valores intermedios; Neill no aplica a lechos cohesivos (3.707.405(3))"
+  }
  }
 }
