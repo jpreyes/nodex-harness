@@ -3,15 +3,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { run, show, query } from "../engine/src/index.js";
+import { streamsForRun, derivedStreamsPath } from "../engine/src/ops/watershed.js";
 import { pythonPath, pythonStatus } from "../engine/src/python.js";
 import { tmp, writeCase } from "./helpers.js";
 
 const GEN = fileURLToPath(new URL("./py/synthetic_dem.py", import.meta.url));
+const EMB = fileURLToPath(new URL("./py/synthetic_embankment.py", import.meta.url));
 const py = pythonStatus();
 const skip = py.present ? false : `Python environment unavailable: ${py.error}`;
 const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
@@ -302,4 +304,220 @@ test("a pinned outlet on a DEM stream routes with the same window: the basin is 
 
   const bad = await run("watershed", writeCase(d, wsCase(g, { outlet: { lon: up.lon, lat: up.lat, window_km: -1 } }), "malo.hidro.json"));
   assert.deepEqual(bad.error.inputErrors.map((e) => e.split(":")[0]), ["outlet.window_km"]);
+});
+
+// ------------------------------------------------------------------ DEM conditioning: burn and breach
+
+/** Flat valley dammed by a road embankment (test/py/synthetic_embankment.py). */
+function embankment() {
+  const d = tmp();
+  const r = spawnSync(pythonPath(), [EMB, d], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return { d, g: JSON.parse(r.stdout) };
+}
+const embCase = (g, watershed = {}, extra = {}) => ({
+  contract: "hidro/0.1", name: "Alcantarilla bajo terraplén (sintética)", structure: { type: "culvert" },
+  site: { ...g.outlet, label: "aguas abajo del terraplén" },
+  inputs: { watershed: { dem: { path: "dem.tif" }, ...watershed } }, ...extra,
+});
+
+test("burning the river line through a road embankment restores the route the DEM lost; default unchanged", { skip }, async () => {
+  const { d, g } = embankment();
+  const plain = await run("watershed", writeCase(d, embCase(g), "plain.hidro.json"));
+  assert.equal(plain.ok, true, JSON.stringify(plain.error));
+  // the dammed valley spills east over the trench: the outlet keeps only the reach below the fill
+  assert.ok(near(val(plain, "area"), g.expected.below_km2, 0.06), `plain ${val(plain, "area")} vs ${g.expected.below_km2}`);
+  assert.ok(!plain.result.flags.some((f) => f.code === "dem_burned"));
+  assert.equal(plain.result.conditioning, undefined);
+  assert.deepEqual(plain.result.files.map((f) => f.role), ["basin", "streams"]);
+
+  const river = { type: "LineString", coordinates: g.river };
+  const out = await run("watershed", writeCase(d, embCase(g, { burn: { lines: river } }), "burn.hidro.json"));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.ok(near(val(out, "area"), g.expected.full_km2, 0.04), `burned ${val(out, "area")} vs ${g.expected.full_km2}`);
+  assert.ok(val(out, "area") > 2.5 * val(plain, "area"));
+  const f = out.result.flags.find((x) => x.code === "dem_burned");
+  assert.ok(f, "flag dem_burned");
+  assert.match(f.message, /1 línea\(s\) quemada\(s\) 5,0 m/);
+  assert.equal(out.result.quality, "verify");
+  const c = out.result.conditioning;
+  assert.equal(c.burn.depth_m, 5);
+  assert.equal(c.burn.width_cells, 1);
+  assert.equal(c.burn.lines, 1);
+  assert.ok(c.burn.cells >= 170 && c.burn.cells === c.cells_changed, JSON.stringify(c));
+  assert.deepEqual(c.burn.sources, [{ from: "lines", lines: 1 }]);
+  assert.match(c.sha256, /^[0-9a-f]{64}$/);
+  assert.notEqual(c.sha256, out.result.dem.sha256);
+  assert.equal(out.result.dem.sha256, plain.result.dem.sha256, "dem.sha256 stays the original DEM's");
+  assert.ok(out.result.values[0].assumptions.some((a) => /DEM quemado a lo largo de 1 línea/.test(a)));
+  assert.deepEqual(out.result.values[0].inputs.burn, { depth_m: 5, width_cells: 1, sources: [{ from: "lines", lines: 1 }] });
+  // elevations stay the DEM's: the drop is the valley's (head − outlet), not deepened by the burn
+  assert.ok(Math.abs(val(out, "channel_drop") - 42) < 1.5, `drop ${val(out, "channel_drop")}`);
+  assert.equal(val(out, "z_outlet"), val(plain, "z_outlet"));
+  // burn.geojson: exactly what was burned, recorded with its hash
+  assert.deepEqual(out.result.files.map((x) => x.role), ["basin", "streams", "burn"]);
+  const s = show(join(d, ".nxh", "runs"), out.runId);
+  assert.equal(s.intact, true);
+  const bf = s.files.find((x) => x.role === "burn");
+  assert.equal(s.manifest.outputs.find((o) => o.role === "burn").sha256, sha(bf.path));
+  const bj = JSON.parse(readFileSync(bf.path, "utf8"));
+  assert.equal(bj.features.length, 1);
+  assert.equal(bj.features[0].properties.role, "burn");
+  assert.deepEqual(bj.features[0].geometry.coordinates, g.river.map((p) => p.map((v) => Math.round(v * 1e7) / 1e7)));
+});
+
+test("breaching the embankment at the culvert (a point or a line across the fill) restores the route too", { skip }, async () => {
+  const { d, g } = embankment();
+  const pt = await run("watershed", writeCase(d, embCase(g, { breach: [{ ...g.culvert, radius_m: 40 }] }), "pt.hidro.json"));
+  assert.equal(pt.ok, true, JSON.stringify(pt.error));
+  assert.ok(near(val(pt, "area"), g.expected.full_km2, 0.04), `point breach ${val(pt, "area")}`);
+  const b0 = pt.result.conditioning.breach[0];
+  assert.equal(b0.kind, "point");
+  assert.ok(b0.cells > 20 && b0.max_lowering_m > 5.5 && b0.z_m < g.expected.crest_m - 6, JSON.stringify(b0));
+  assert.equal(pt.result.conditioning.burn, null);
+  assert.ok(pt.result.flags.some((x) => x.code === "dem_burned" && /rotura en/.test(x.message)));
+
+  const ln = await run("watershed", writeCase(d, embCase(g, { breach: [{ line: g.breach_line }] }), "ln.hidro.json"));
+  assert.equal(ln.ok, true, JSON.stringify(ln.error));
+  assert.ok(near(val(ln, "area"), g.expected.full_km2, 0.04), `line breach ${val(ln, "area")}`);
+  const b1 = ln.result.conditioning.breach[0];
+  assert.equal(b1.kind, "line");
+  assert.ok(b1.z_from_m > b1.z_to_m && b1.max_lowering_m > 5, JSON.stringify(b1));
+
+  // a breach too small to reach the toes of the fill does not restore it (recorded, not hidden)
+  const small = await run("watershed", writeCase(d, embCase(g, { breach: [{ ...g.culvert, radius_m: 5 }] }), "small.hidro.json"));
+  assert.ok(near(val(small, "area"), g.expected.below_km2, 0.06), `small breach ${val(small, "area")}`);
+  assert.ok(small.result.conditioning.breach[0].cells <= 2);
+});
+
+test("burn lines from the reach axis or from a KML file; bad conditioning inputs are reported", { skip }, async () => {
+  const { d, g } = embankment();
+  const rc = embCase(g, { burn: { from: "reach", depth_m: 4 } });
+  rc.inputs.reach = { axis: g.river, sections: [] };
+  const reach = await run("watershed", writeCase(d, rc, "reach.hidro.json"));
+  assert.equal(reach.ok, true, JSON.stringify(reach.error));
+  assert.ok(near(val(reach, "area"), g.expected.full_km2, 0.04));
+  assert.deepEqual(reach.result.conditioning.burn.sources, [{ from: "reach", vertices: g.river.length }]);
+  assert.equal(reach.result.conditioning.burn.depth_m, 4);
+
+  const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>rio</name><LineString><coordinates>${g.river.map((p) => p.join(",")).join(" ")}</coordinates></LineString></Placemark></Document></kml>`;
+  writeFileSync(join(d, "rio.kml"), kml);
+  const k = await run("watershed", writeCase(d, embCase(g, { burn: { path: "rio.kml", width_cells: 3 } }), "kml.hidro.json"));
+  assert.equal(k.ok, true, JSON.stringify(k.error));
+  assert.ok(near(val(k, "area"), g.expected.full_km2, 0.04));
+  const src = k.result.conditioning.burn.sources[0];
+  assert.equal(src.from, "path");
+  assert.equal(src.file, "rio.kml");
+  assert.equal(src.sha256, sha(join(d, "rio.kml")));
+  assert.ok(k.result.conditioning.burn.cells > 2.5 * 170, "3 cells wide");
+
+  const bad = await run("watershed", writeCase(d, embCase(g, { burn: { depth_m: -1, width_cells: 2 }, breach: [{ lon: 1 }] }), "bad.hidro.json"));
+  assert.equal(bad.exitCode, 1);
+  assert.deepEqual(bad.error.inputErrors.map((e) => e.split(":")[0]), ["burn", "burn.depth_m", "burn.width_cells", "breach[0]"]);
+  const noAxis = await run("watershed", writeCase(d, embCase(g, { burn: { from: "reach" } }), "noaxis.hidro.json"));
+  assert.equal(noAxis.ok, false);
+  assert.match(noAxis.error.message, /inputs\.reach\.axis/);
+  const noFile = await run("watershed", writeCase(d, embCase(g, { burn: { path: "nada.kml" } }), "nofile.hidro.json"));
+  assert.match(noFile.error.message, /no existe el archivo nada\.kml/);
+});
+
+test("a pinned outlet on the network of a burned run routes on the same burned DEM", { skip }, async () => {
+  const { d, g } = embankment();
+  const ws = { burn: { lines: { type: "LineString", coordinates: g.river } } };
+  const first = await run("watershed", writeCase(d, embCase(g, ws)));
+  assert.equal(first.ok, true, JSON.stringify(first.error));
+  const sg = streamsOf(d, first);
+  const at = nearestVertex(sg, g.outlet);
+  const up = { lon: at.f.geometry.coordinates[at.i - 20][0], lat: at.f.geometry.coordinates[at.i - 20][1], area: at.f.properties.areas[at.i - 20] };
+  const net = first.result.network;
+  const pin = await run("watershed", writeCase(d, embCase(g, { ...ws, outlet: { lon: up.lon, lat: up.lat, window_km: net.window_km, window_center: net.window_center } }), "pin.hidro.json"));
+  assert.equal(pin.ok, true, JSON.stringify(pin.error));
+  assert.ok(Math.abs(val(pin, "area") - up.area) < 1e-4, `${val(pin, "area")} vs ${up.area}`);
+  assert.equal(pin.result.conditioning.sha256, first.result.conditioning.sha256);
+});
+
+// ------------------------------------------------------------------ network of an older run (no streams.geojson)
+
+/** A copy of a run as an older engine wrote it: no streams.geojson, no result.network, hashes recomputed. */
+function legacyCopy(store, runId, newId) {
+  const src = join(store, runId), dst = join(store, newId);
+  mkdirSync(dst);
+  const m = JSON.parse(readFileSync(join(src, "run_manifest.json"), "utf8"));
+  const r = JSON.parse(readFileSync(join(src, "result.json"), "utf8"));
+  delete r.network;
+  r.files = r.files.filter((f) => f.role !== "streams");
+  const resultText = JSON.stringify(r, null, 2) + "\n";
+  writeFileSync(join(dst, "result.json"), resultText);
+  for (const f of ["basin.geojson", "case.snapshot.json"]) writeFileSync(join(dst, f), readFileSync(join(src, f)));
+  m.runId = newId;
+  m.outputs = m.outputs.filter((o) => o.role !== "streams").map((o) => (o.role === "result" ? { ...o, sha256: createHash("sha256").update(resultText).digest("hex") } : o));
+  writeFileSync(join(dst, "run_manifest.json"), JSON.stringify(m, null, 2));
+  return newId;
+}
+const dirBytes = (dir) => Object.fromEntries(readdirSync(dir).map((f) => [f, sha(join(dir, f))]));
+
+test("an older run without streams.geojson gets its network computed afterwards, outside the run, and the outlet can be pinned on it", { skip }, async () => {
+  const { d, g } = valley();
+  const casePath = writeCase(d, wsCase(g, { window: { initial_km: 1, max_km: 8 } }));
+  const first = await run("watershed", casePath);
+  assert.equal(first.ok, true, JSON.stringify(first.error));
+  assert.ok(first.result.dem.expansions >= 1);
+  const store = join(d, ".nxh", "runs");
+  const old = legacyCopy(store, first.runId, "20000101T000000-0a0b0c");
+  assert.equal(show(store, old).intact, true);
+  const before = dirBytes(join(store, old));
+
+  const out = await streamsForRun({ casePath, store, runId: old });
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.inRun, false);
+  assert.equal(out.file, derivedStreamsPath(store, old));
+  assert.ok(out.file.startsWith(join(d, ".nxh", "derived", "streams")));
+  const gj = out.streams;
+  assert.equal(gj.derived.from_run, old);
+  assert.match(gj.derived.note, /no es parte de la corrida/);
+  assert.equal(gj.derived.dem.same_as_run, true, "the same DEM window (sha256)");
+  assert.equal(gj.derived.pinnable, true);
+  assert.ok(Math.abs(gj.derived.outlet_area_km2 - val(first, "area")) < 1e-9);
+  // the very network the run would have drawn: same features, same window
+  const orig = streamsOf(d, first);
+  assert.deepEqual(gj.features, orig.features);
+  assert.equal(gj.network.window_km, first.result.network.window_km);
+  assert.deepEqual(gj.network.window_center, first.result.network.window_center);
+  assert.equal(gj.network.window_from, "outlet");
+  assert.equal(gj.network.derived, true);
+  // the run is untouched: same bytes, still intact, still without streams
+  assert.deepEqual(dirBytes(join(store, old)), before);
+  assert.equal(show(store, old).intact, true);
+  assert.ok(!show(store, old).files.some((f) => f.role === "streams"));
+  // cached the second time; recomputed with force
+  assert.equal((await streamsForRun({ casePath, store, runId: old })).cached, true);
+  assert.equal((await streamsForRun({ casePath, store, runId: old, force: true })).cached, false);
+  // a run that has its own network answers with it
+  assert.equal((await streamsForRun({ casePath, store, runId: first.runId })).inRun, true);
+  assert.ok(!existsSync(derivedStreamsPath(store, first.runId)));
+
+  // pinning on the derived network makes a new run on the same window
+  const at = nearestVertex(gj, g.outlet);
+  const up = { lon: at.f.geometry.coordinates[at.i - 40][0], lat: at.f.geometry.coordinates[at.i - 40][1], area: at.f.properties.areas[at.i - 40] };
+  const pin = await run("watershed", writeCase(d, pinCase(g, gj.network, up), "pin.hidro.json"));
+  assert.equal(pin.ok, true, JSON.stringify(pin.error));
+  assert.ok(Math.abs(val(pin, "area") - up.area) < 1e-4);
+  assert.deepEqual(pin.result.dem.window, first.result.dem.window);
+
+  // boundary mode: the window comes from the polygon; a centre and side that reproduce it are found
+  const b = await run("watershed", writeCase(d, wsCase(g, { boundary: "boundary.geojson" }), "b.hidro.json"));
+  const oldB = legacyCopy(store, b.runId, "20000101T000001-0a0b0d");
+  const ob = await streamsForRun({ casePath: join(d, "b.hidro.json"), store, runId: oldB });
+  assert.equal(ob.ok, true, ob.error);
+  assert.equal(ob.streams.derived.pinnable, true);
+  assert.equal(ob.streams.network.window_from, "boundary");
+  assert.deepEqual(ob.streams.features, streamsOf(d, b).features);
+  const atB = nearestVertex(ob.streams, g.outlet);
+  const pB = { lon: atB.f.geometry.coordinates[atB.i - 30][0], lat: atB.f.geometry.coordinates[atB.i - 30][1], area: atB.f.properties.areas[atB.i - 30] };
+  const pinB = await run("watershed", writeCase(d, pinCase(g, ob.streams.network, pB), "pinb.hidro.json"));
+  assert.equal(pinB.ok, true, JSON.stringify(pinB.error));
+  assert.deepEqual(pinB.result.dem.window, b.result.dem.window, "the pin reproduces the boundary run's window");
+  assert.ok(Math.abs(val(pinB, "area") - pB.area) < 1e-4);
+
+  assert.equal((await streamsForRun({ casePath, store, runId: "20990101T000000-abcdef" })).ok, false);
 });

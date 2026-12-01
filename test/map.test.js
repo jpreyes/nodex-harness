@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { request } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,7 @@ import { startMapServer } from "../cli/map/server.js";
 import { tmp, writeCase } from "./helpers.js";
 
 const GEN = fileURLToPath(new URL("./py/synthetic_dem.py", import.meta.url));
+const EMB = fileURLToPath(new URL("./py/synthetic_embankment.py", import.meta.url));
 const py = pythonStatus();
 const skip = py.present ? false : `Python environment unavailable: ${py.error}`;
 
@@ -121,4 +123,102 @@ test("nxh map: state with the D8 network, adoption with a justification, outlet 
 
   // nothing written outside the case and its .nxh folder
   assert.deepEqual(readdirSync(d).sort(), [".nxh", "boundary.geojson", "caso.hidro.json", "dem.tif"]);
+});
+
+test("nxh map: an older run without a network gets one on demand (outside the run); the DEM is burned and breached from the page", { skip }, async (t) => {
+  const d = tmp();
+  const r = spawnSync(pythonPath(), [EMB, d], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const g = JSON.parse(r.stdout);
+  const casePath = writeCase(d, {
+    contract: "hidro/0.1", name: "Terraplén sintético", structure: { type: "culvert" },
+    site: { ...g.outlet, label: "o" }, inputs: { watershed: { dem: { path: "dem.tif" } } },
+  });
+  const first = await run("watershed", casePath);
+  assert.equal(first.ok, true, JSON.stringify(first.error));
+  // make it an older run: no streams.geojson, no result.network (hashes recomputed, as an older engine wrote them)
+  const store = join(d, ".nxh", "runs"), dir = join(store, first.runId);
+  const res = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
+  delete res.network;
+  res.files = res.files.filter((f) => f.role !== "streams");
+  const text = JSON.stringify(res, null, 2) + "\n";
+  writeFileSync(join(dir, "result.json"), text);
+  rmSync(join(dir, "streams.geojson"));
+  const man = JSON.parse(readFileSync(join(dir, "run_manifest.json"), "utf8"));
+  man.outputs = man.outputs.filter((o) => o.role !== "streams").map((o) => (o.role === "result" ? { ...o, sha256: createHash("sha256").update(text).digest("hex") } : o));
+  writeFileSync(join(dir, "run_manifest.json"), JSON.stringify(man, null, 2));
+  const adopted = { ...JSON.parse(readFileSync(casePath, "utf8")), adopted: { watershed: { runId: first.runId, justification: "cuenca revisada" } } };
+  writeFileSync(casePath, JSON.stringify(adopted, null, 2));
+  const runBytes = () => readdirSync(dir).map((f) => [f, createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")]);
+  const before = runBytes();
+
+  const srv = await startMapServer({ casePath, port: 0 });
+  t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.port}`;
+  const post = (path, obj) => fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj) }).then(async (x) => ({ status: x.status, json: await x.json() }));
+  const state = (q = "") => fetch(`${base}/api/state${q}`).then((x) => x.json());
+
+  let st = await state();
+  assert.equal(st.selected, first.runId);
+  assert.equal(st.runs[0].streams, false);
+  assert.equal(st.runs[0].derived, false);
+  assert.equal(st.run.streams, null);
+  assert.equal(st.run.result.network, null);
+
+  const dv = await post("/api/streams", { runId: first.runId });
+  assert.equal(dv.status, 200);
+  assert.equal(dv.json.ok, true, JSON.stringify(dv.json));
+  assert.equal(dv.json.derived.dem.same_as_run, true);
+  assert.equal((await post("/api/streams", { runId: "x" })).status, 400);
+  st = await state();
+  assert.equal(st.runs[0].derived, true);
+  assert.ok(st.run.streams.features.length > 0);
+  assert.equal(st.run.derived.from_run, first.runId);
+  assert.equal(st.run.derived.pinnable, true);
+  assert.ok(st.run.result.network.window_km > 0);
+  assert.deepEqual(runBytes(), before, "the adopted run is not touched");
+  assert.equal(st.run.intact, true);
+  assert.ok(existsSync(join(d, ".nxh", "derived", "streams", `${first.runId}.geojson`)));
+
+  // pin on the derived network: a new run, the adoption stays
+  const axis = st.run.streams.features.reduce((a, f) => (f.properties.area_km2 > a.properties.area_km2 ? f : a));
+  const [lon, lat] = axis.geometry.coordinates[Math.floor(axis.geometry.coordinates.length / 2)];
+  const pin = await post("/api/outlet", { lon, lat, window_km: st.run.result.network.window_km, window_center: st.run.result.network.window_center });
+  assert.equal(pin.json.ok, true, JSON.stringify(pin.json));
+  assert.notEqual(pin.json.runId, first.runId);
+  assert.deepEqual(JSON.parse(readFileSync(casePath, "utf8")).adopted.watershed.runId, first.runId);
+
+  // burn the river from the page: inputs.watershed.burn written, a new run on the burned DEM
+  assert.equal((await post("/api/burn", { burn: { depth_m: 3 } })).status, 400, "a burn needs lines, from or path");
+  assert.equal((await post("/api/burn", { burn: { path: "../fuera.kml" } })).status, 400);
+  const c0 = JSON.parse(readFileSync(casePath, "utf8"));
+  delete c0.inputs.watershed.outlet; // route from the site again, so the burned valley reaches it
+  writeFileSync(casePath, JSON.stringify(c0, null, 2));
+  const burn = await post("/api/burn", { burn: { lines: { type: "MultiLineString", coordinates: [g.river] }, depth_m: 5, width_cells: 1 } });
+  assert.equal(burn.json.ok, true, JSON.stringify(burn.json));
+  const c1 = JSON.parse(readFileSync(casePath, "utf8"));
+  assert.deepEqual(c1.inputs.watershed.burn, { lines: { type: "MultiLineString", coordinates: [g.river] }, depth_m: 5, width_cells: 1 });
+  st = await state(`?run=${burn.json.runId}`);
+  assert.ok(st.runs.find((x) => x.runId === burn.json.runId).burned);
+  assert.equal(st.run.burn.features[0].properties.role, "burn");
+  assert.ok(st.run.result.flags.some((f) => f.code === "dem_burned"));
+  assert.ok(st.run.result.conditioning.burn.cells > 0);
+  const area = st.run.result.values.find((v) => v.id === "area").value;
+  assert.ok(Math.abs(area - g.expected.full_km2) < 0.04 * g.expected.full_km2, `burned area ${area}`);
+  // remove it again
+  const un = await post("/api/burn", { burn: null, breach: null });
+  assert.equal(un.json.ok, true);
+  assert.equal(JSON.parse(readFileSync(casePath, "utf8")).inputs.watershed.burn, undefined);
+});
+
+test("nxh map page: responsive layout hooks (narrow map, foldable legend, hideable panel, conditioning panel)", async () => {
+  const html = readFileSync(fileURLToPath(new URL("../cli/map/page.html", import.meta.url)), "utf8");
+  const js = readFileSync(fileURLToPath(new URL("../cli/map/app.js", import.meta.url)), "utf8");
+  assert.match(html, /body\.side-off #side \{ display: none; \}/);
+  assert.match(html, /\.leaflet-control-attribution \{ max-width: calc\(var\(--mapw/);
+  assert.match(html, /#demBox \{ max-width: calc\(var\(--mapw/);
+  assert.match(html, /id="condBox"/);
+  assert.match(js, /attributionControl: false/);
+  assert.match(js, /legend\.setPosition\(narrow \? "topright" : "bottomright"\)/);
+  assert.match(js, /new ResizeObserver/);
 });

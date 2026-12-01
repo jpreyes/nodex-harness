@@ -189,15 +189,140 @@ def write_tif(path, arr, tr, crs):
         o.write(arr.astype("float32"), 1)
 
 
+# --------------------------------------------------------------------------- DEM conditioning
+
+# Explicit, optional conditioning (HIDRO-CONTRACT §4.1 "Quemado y rotura"): GLO-30 is a surface model,
+# so road embankments and forest dam flat valleys and the D8 network misses the river. The engineer
+# burns the river line into the DEM and/or breaches embankments at culverts and bridges. Defaults:
+BURN_DEPTH_M = 5.0      # burn: the cells under the line are lowered this much (constant)
+BURN_WIDTH_CELLS = 1    # burn: odd width in cells; the line is dilated (width - 1) / 2 cells to each side
+BREACH_RADIUS_M = 60.0  # breach point: disc lowered to its own minimum (must reach both toes of the fill)
+
+
+def _lines_work(lines_ll, T_work):
+    out = []
+    for coords in lines_ll:
+        xs, ys = T_work.transform([float(p[0]) for p in coords], [float(p[1]) for p in coords])
+        if len(coords) >= 2:
+            out.append(LineString(list(zip(xs, ys))))
+    return out
+
+
+def _dilate(mask, k):
+    if k <= 0:
+        return mask
+    out = mask.copy()
+    n, m = mask.shape
+    for dr in range(-k, k + 1):
+        for dc in range(-k, k + 1):
+            src = mask[max(0, -dr):n - max(0, dr), max(0, -dc):m - max(0, dc)]
+            out[max(0, dr):n - max(0, -dr), max(0, dc):m - max(0, -dc)] |= src
+    return out
+
+
+def _line_cells(line, tr, shape, res):
+    """Cells crossed by a work-CRS line, in order, with the distance along the line to each one."""
+    L = line.length
+    n = max(2, int(math.ceil(L / (res / 4))) + 1)
+    seen, cells = set(), []
+    for d in np.linspace(0.0, L, n):
+        p = line.interpolate(float(d))
+        r, c = int((p.y - tr.f) // tr.e), int((p.x - tr.c) // tr.a)
+        if 0 <= r < shape[0] and 0 <= c < shape[1] and (r, c) not in seen:
+            seen.add((r, c))
+            cells.append((r, c, float(d)))
+    return cells, L
+
+
+def condition_dem(arr, tr, cond, T_work):
+    """The DEM D8 routes on: `arr` with the burn lines lowered and the breaches cut. The original `arr`
+    is kept for elevations. Returns (conditioned array, record of exactly what changed)."""
+    res = abs(tr.a)
+    valid = arr != NODATA
+    out = np.array(arr, dtype="float64")
+    rec = {"burn": None, "breach": []}
+    burn = cond.get("burn")
+    if burn:
+        depth = float(burn.get("depth_m", BURN_DEPTH_M))
+        width = int(burn.get("width_cells", BURN_WIDTH_CELLS))
+        lines = _lines_work(burn["lines"], T_work)
+        mask = np.zeros(arr.shape, dtype=bool)
+        if lines:
+            mask = rasterize([(g, 1) for g in lines], out_shape=arr.shape, transform=tr, fill=0, all_touched=True).astype(bool)
+        mask = _dilate(mask, (width - 1) // 2) & valid
+        out[mask] -= depth
+        win = shapely.box(tr.c, tr.f + arr.shape[0] * tr.e, tr.c + arr.shape[1] * tr.a, tr.f)
+        rec["burn"] = {"depth_m": depth, "width_cells": width, "lines": len(lines),
+                       "length_m": round(sum(g.intersection(win).length for g in lines), 1),
+                       "cells": int(mask.sum()), "sources": burn.get("sources", [])}
+    for b in cond.get("breach") or []:
+        if b["kind"] == "point":
+            x, y = T_work.transform(float(b["lon"]), float(b["lat"]))
+            rad = float(b.get("radius_m", BREACH_RADIUS_M))
+            r0, c0 = int((y - tr.f) // tr.e), int((x - tr.c) // tr.a)
+            k = int(math.ceil(rad / res)) + 1
+            cells = []
+            for r in range(r0 - k, r0 + k + 1):
+                for c in range(c0 - k, c0 + k + 1):
+                    if 0 <= r < arr.shape[0] and 0 <= c < arr.shape[1] and valid[r, c]:
+                        cx, cy = tr.c + (c + 0.5) * tr.a, tr.f + (r + 0.5) * tr.e
+                        if math.hypot(cx - x, cy - y) <= rad or (r, c) == (r0, c0):
+                            cells.append((r, c))
+            item = {"kind": "point", "lon": b["lon"], "lat": b["lat"], "radius_m": rad, "cells": len(cells)}
+            if cells:
+                rr, cc = np.array([p[0] for p in cells]), np.array([p[1] for p in cells])
+                zmin = float(arr[rr, cc].min())
+                item.update(z_m=round(zmin, 2), max_lowering_m=round(float(arr[rr, cc].max()) - zmin, 2))
+                out[rr, cc] = np.minimum(out[rr, cc], zmin)
+            rec["breach"].append(item)
+        else:
+            lines = _lines_work([b["coords"]], T_work)
+            item = {"kind": "line", "vertices": len(b["coords"]), "cells": 0}
+            if lines:
+                cells, L = _line_cells(lines[0], tr, arr.shape, res)
+                cells = [t for t in cells if valid[t[0], t[1]]]
+                if len(cells) >= 2 and L > 0:
+                    z0, z1 = float(arr[cells[0][0], cells[0][1]]), float(arr[cells[-1][0], cells[-1][1]])
+                    low = 0.0
+                    for r, c, d in cells:
+                        tz = z0 + (z1 - z0) * d / L
+                        low = max(low, float(arr[r, c]) - tz)
+                        out[r, c] = min(out[r, c], tz)
+                    item.update(cells=len(cells), length_m=round(L, 1), z_from_m=round(z0, 2), z_to_m=round(z1, 2),
+                                max_lowering_m=round(low, 2))
+            rec["breach"].append(item)
+    out[~valid] = NODATA
+    rec["cells_changed"] = int((valid & (out != arr)).sum())
+    rec["sha256"] = hashlib.sha256(np.ascontiguousarray(out.astype("float32")).tobytes()).hexdigest()
+    return out.astype("float32"), rec
+
+
+def condition_geojson(cond, rec):
+    """What was burned and breached, as given (WGS84), for the map: role burn / breach."""
+    feats = []
+    burn = cond.get("burn")
+    if burn:
+        for coords in burn["lines"]:
+            feats.append({"type": "Feature", "properties": {"role": "burn", "depth_m": rec["burn"]["depth_m"], "width_cells": rec["burn"]["width_cells"]},
+                          "geometry": {"type": "LineString", "coordinates": [[round(float(p[0]), 7), round(float(p[1]), 7)] for p in coords]}})
+    for b, r in zip(cond.get("breach") or [], rec["breach"]):
+        props = {"role": "breach", **{k: v for k, v in r.items() if k not in ("lon", "lat")}}
+        geom = ({"type": "Point", "coordinates": [round(float(b["lon"]), 7), round(float(b["lat"]), 7)]} if b["kind"] == "point"
+                else {"type": "LineString", "coordinates": [[round(float(p[0]), 7), round(float(p[1]), 7)] for p in b["coords"]]})
+        feats.append({"type": "Feature", "properties": props, "geometry": geom})
+    return {"type": "FeatureCollection", "features": feats}
+
+
 # --------------------------------------------------------------------------- routing
 
 class Routed:
-    """D8 on the work grid: fill pits and depressions, resolve flats (pysheds)."""
+    """D8 on the work grid: fill pits and depressions, resolve flats (pysheds). With `route` (a
+    conditioned copy of the DEM: burned, breached) the routing runs on it and `raw` stays the DEM."""
 
-    def __init__(self, arr, tr, crs, scratch):
+    def __init__(self, arr, tr, crs, scratch, route=None):
         from pysheds.grid import Grid
         scratch.parent.mkdir(parents=True, exist_ok=True)
-        write_tif(scratch, arr, tr, crs)
+        write_tif(scratch, arr if route is None else route, tr, crs)
         self.grid = Grid.from_raster(str(scratch))
         dem = self.grid.read_raster(str(scratch))
         filled = self.grid.fill_depressions(self.grid.fill_pits(dem))
@@ -206,6 +331,7 @@ class Routed:
         self.acc = np.asarray(self.grid.accumulation(self.fdir, dirmap=DIRMAP), dtype="float64")
         self.raw = np.asarray(arr, dtype="float64")
         self.filled = np.asarray(filled, dtype="float64")
+        self.conditioned = route is not None
         self.fd = np.asarray(self.fdir).astype("int64")
         self.tr, self.res, self.shape = tr, abs(tr.a), arr.shape
         self.acc_km2 = self.acc * self.res * self.res / 1e6
@@ -213,6 +339,19 @@ class Routed:
             scratch.unlink()
         except OSError:
             pass
+
+    def profile(self, path):
+        """Elevations along a D8 path, head first. Unconditioned: the filled DEM. On a burned or
+        breached DEM the filled surface is lowered along the burn, so the profile is the original DEM
+        along the path with a running minimum from the head (it cuts the embankments it crosses)."""
+        if not self.conditioned:
+            return [float(self.filled[r, c]) for r, c in path]
+        out, low = [], math.inf
+        for r, c in path:
+            z = self.raw[r, c] if self.raw[r, c] != NODATA else self.filled[r, c]
+            low = min(low, float(z))
+            out.append(low)
+        return out
 
     def rc(self, x, y):
         return int((y - self.tr.f) // self.tr.e), int((x - self.tr.c) // self.tr.a)
@@ -510,7 +649,11 @@ def hypsometry(rt, m, outlet, dist, area_km2, slope):
         i = int(np.argmin([(x - cx) ** 2 + (y - cy) ** 2 for x, y in pts]))
         out["channel_length_km"].append(round(L / 1000, 5))
         out["centroid_channel_length_km"].append(round((L - cum[i]) / 1000, 5))
-        out["channel_drop_m"].append(round(float(rt.filled[path[0]]) - z_out, 2))
+        if rt.conditioned:
+            zp = rt.profile(path)
+            out["channel_drop_m"].append(round(zp[0] - zp[-1], 2))
+        else:
+            out["channel_drop_m"].append(round(float(rt.filled[path[0]]) - z_out, 2))
     out["levels"] = len(levels)
     return out
 
@@ -588,7 +731,7 @@ def morphometry(rt, m, outlet, poly_override=None, catch=None):
     path = longest_path(rt, m if catch is None else catch, outlet, dist=dist)
     pts = [rt.xy(r, c) for r, c in path]
     cum = path_cum(path, res)
-    zp = [float(rt.filled[r, c]) for r, c in path]
+    zp = rt.profile(path)
     L = cum[-1]
     flats = flat_runs(cum, zp)
     cum_flow, z_flow = without_flats(cum, zp, flats)
@@ -691,6 +834,7 @@ def run(req):
         half = (float(pin["window_km"]) if pin else initial_km) * 500.0
         net_center = (wlon, wlat)
 
+    cond = req.get("condition") or None
     expansions, last = 0, None
     truncated = None  # basin at the click in the last window it touched the edge of (a lower bound of the true one)
     while True:
@@ -698,7 +842,8 @@ def run(req):
         arr, tr, meta = prov.read(crs, bounds)
         if not np.any(arr != NODATA):
             raise InputError("el DEM no tiene datos en la ventana del punto")
-        rt = Routed(arr, tr, crs, cache / "tmp" / f"route_{os.getpid()}.tif")
+        route, crec = condition_dem(arr, tr, cond, T_work) if cond else (None, None)
+        rt = Routed(arr, tr, crs, cache / "tmp" / f"route_{os.getpid()}.tif", route=route)
         r0, c0 = rt.rc(x, y)
         if not (0 <= r0 < rt.shape[0] and 0 <= c0 < rt.shape[1]):
             raise InputError("el exutorio fijado queda fuera de la ventana de ruteo (outlet.window_km y outlet.window_center)"
@@ -794,6 +939,9 @@ def run(req):
                                  "bosque, terraplenes). Dibuje la cuenca (boundary) o use un DEM del proyecto"})
     if mo["nodata_cells"]:
         flags.append({"code": "nodata_in_basin", "message": f"{mo['nodata_cells']} celdas sin dato del DEM dentro de la cuenca"})
+    if crec is not None:
+        flags.append({"code": "dem_burned", "message": "DEM condicionado por el ingeniero antes del ruteo: " + describe_conditioning(crec)
+                      + ". La red, la cuenca y el cauce siguen ese condicionamiento; las cotas son las del DEM original. Verifique sobre la imagen"})
 
     ox, oy = rt.xy(*outlet)
     olon, olat = to_ll(ox, oy)
@@ -845,7 +993,94 @@ def run(req):
                 "window": [b[0], b[1], b[2], b[3]], "window_km": round((b[2] - b[0]) / 1000, 3),
                 "expansions": expansions, "tiles": meta["tiles"], "cached": meta["cached"],
                 "sha256": hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()},
+        "conditioning": crec,
+        "conditioning_geojson": condition_geojson(cond, crec) if crec is not None else None,
         "geojson": {"type": "FeatureCollection", "features": feats},
+        "env": env_info(),
+        "seconds": round(time.time() - t0, 2),
+    }
+
+
+def describe_conditioning(rec):
+    dec = lambda v, d=1: f"{v:.{d}f}".replace(".", ",")
+    parts = []
+    b = rec.get("burn")
+    if b:
+        parts.append(f"{b['lines']} línea(s) quemada(s) {dec(b['depth_m'])} m en {b['width_cells']} celda(s) de ancho "
+                     f"({dec(b['length_m'] / 1000, 2)} km dentro de la ventana, {b['cells']} celdas)"
+                     + (" — fuera de la ventana: sin efecto" if not b["cells"] else ""))
+    for x in rec.get("breach") or []:
+        if x["kind"] == "point":
+            parts.append(f"rotura en ({x['lon']:.6f}, {x['lat']:.6f}) de radio {dec(x['radius_m'], 0)} m"
+                         + (f": {x['cells']} celdas bajadas hasta {dec(x['z_m'])} m (hasta {dec(x['max_lowering_m'])} m)" if x["cells"] else " — fuera de la ventana: sin efecto"))
+        else:
+            parts.append(f"rotura en línea de {x['vertices']} vértices"
+                         + (f": {x['cells']} celdas, rasante de {dec(x['z_from_m'])} a {dec(x['z_to_m'])} m (rebaja máxima {dec(x['max_lowering_m'])} m)" if x["cells"] else " — fuera de la ventana: sin efecto"))
+    return "; ".join(parts) or "sin cambios"
+
+
+# --------------------------------------------------------------------------- network of an earlier run
+
+def run_streams(req):
+    """The D8 network of an earlier run that has none (runs before streams.geojson existed): the same
+    DEM window (checked by its sha256), the same conditioning, the same routing. Nothing of the run is
+    touched; the caller stores this as a derived file outside the run. Also finds the outlet window
+    (window_center, window_km) that reproduces this window exactly, so the engineer can pin on it."""
+    t0 = time.time()
+    cache = Path(req["cacheDir"])
+    dem_req = req.get("dem") or {"source": "glo30"}
+    if dem_req.get("path"):
+        prov = ProjectDem(dem_req["absPath"], dem_req["path"], dem_req.get("resolution_m"))
+    else:
+        prov = Glo30(cache, dem_req.get("resolution_m") or 30.0)
+    crs = CRS.from_user_input(req["crs"])
+    prov._crs = crs
+    bounds = tuple(float(v) for v in req["window"])
+    T_work = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    T_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    to_work, to_ll = T_work.transform, T_ll.transform
+    arr, tr, meta = prov.read(crs, bounds)
+    sha = hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
+    cond = req.get("condition") or None
+    route, crec = condition_dem(arr, tr, cond, T_work) if cond else (None, None)
+    rt = Routed(arr, tr, crs, cache / "tmp" / f"route_{os.getpid()}.tif", route=route)
+    ox, oy = to_work(float(req["outlet"]["lon"]), float(req["outlet"]["lat"]))
+    cx, cy = to_work(float(req["click"]["lon"]), float(req["click"]["lat"]))
+    r0, c0 = rt.rc(ox, oy)
+    if not (0 <= r0 < rt.shape[0] and 0 <= c0 < rt.shape[1]):
+        raise InputError("el exutorio de la corrida queda fuera de su ventana de ruteo")
+    m = rt.catchment(r0, c0)
+    region = network_region(rt, [m], [(cx, cy), (ox, oy)])
+    feats, net = stream_network(rt, region, to_ll)
+
+    # the outlet window that reproduces these bounds: candidates from the run, checked one by one
+    def reproduces(lon, lat, wkm):
+        if prov.work_crs(lon, lat) != crs:
+            return False
+        x, y = to_work(lon, lat)
+        b = prov.clip(aligned_bounds(x, y, wkm * 500.0, prov.res))
+        return all(abs(p - q) < 1e-6 for p, q in zip(b, bounds))
+    x0, y0, x1, y1 = bounds
+    mlon, mlat = to_ll((x0 + x1) / 2, (y0 + y1) / 2)
+    cands = [(c["lon"], c["lat"], float(c["window_km"]), c["from"]) for c in req.get("window_candidates") or []]
+    cands.append((mlon, mlat, round((max(x1 - x0, y1 - y0) - prov.res / 2) / 1000, 6), "window"))
+    pin = next(({"window_center": {"lon": lon, "lat": lat}, "window_km": wkm, "from": src}
+                for lon, lat, wkm, src in cands if 0 < wkm <= 400 and reproduces(lon, lat, wkm)), None)
+    reg_ll = transform_bounds(crs, "EPSG:4326", rt.tr.c + region[2] * rt.tr.a, rt.tr.f + region[1] * rt.tr.e,
+                              rt.tr.c + region[3] * rt.tr.a, rt.tr.f + region[0] * rt.tr.e, densify_pts=21)
+    network = {**net, "window_km": pin["window_km"] if pin else None, "window_center": pin["window_center"] if pin else None,
+               "window_from": pin["from"] if pin else None, "cell_m": prov.res,
+               "crs": f"EPSG:{crs.to_epsg()}" if crs.to_epsg() else crs.to_wkt(),
+               "bbox": [round(v, 7) for v in reg_ll], "start_km2": NET_START_KM2, "max_vertices": NET_MAX_VERTICES}
+    return {
+        "ok": True,
+        "streams": {"type": "FeatureCollection", "network": network, "features": feats},
+        "network": network,
+        "pinnable": pin is not None,
+        "dem": {**prov.describe(), "resolution_m": prov.res, "window": list(bounds), "tiles": meta["tiles"], "cached": meta["cached"], "sha256": sha},
+        "conditioning": crec,
+        "catchment_area_km2": float(m.sum() * rt.res ** 2 / 1e6),
+        "outlet_area_km2": float(rt.acc_km2[r0, c0]),
         "env": env_info(),
         "seconds": round(time.time() - t0, 2),
     }
@@ -883,7 +1118,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         req = json.loads(sys.stdin.read())
-        out = run(req)
+        out = run_streams(req) if req.get("action") == "streams" else run(req)
     except InputError as e:
         out = {"ok": False, "kind": "input", "error": str(e)}
     except Exception as e:  # noqa: BLE001 — reported to the run, never swallowed

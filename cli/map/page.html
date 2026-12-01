@@ -88,6 +88,28 @@
   .spinner { width: 28px; height: 28px; border: 3px solid #cfd8e3; border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 10px; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 760px) { #app { flex-direction: column-reverse; } #side { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); } }
+  /* narrow panes (the desktop app's side browser, ~500-700 px, and phones from 360 px): nothing on the map overlaps.
+     app.js sets #map.narrow (< 640 px) and --mapw: the legend folds under the layer control, the DEM label shortens,
+     the DEM label and the attribution share the bottom row (at most 44 % and 46 % of the map), the side panel hides. */
+  .maptool { margin: 0; width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; background: #fff; color: var(--ink); border: 2px solid rgba(0,0,0,.2); border-radius: 4px; background-clip: padding-box; }
+  body.side-off #side { display: none; }
+  .legend-fold summary { cursor: pointer; font-weight: 600; }
+  .legend-fold:not([open]) { padding: 3px 8px; }
+  .leaflet-control-attribution { max-width: calc(var(--mapw, 100vw) * .46); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .leaflet-control-attribution:hover { white-space: normal; }
+  #demBox { max-width: calc(var(--mapw, 100vw) * .44); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #map.narrow .leaflet-control-layers-expanded { max-height: 60vh; overflow: auto; }
+  .tabs { flex-wrap: wrap; }
+  .tabs button { min-width: 0; padding: 6px 4px; }
+  #busy .box { max-width: min(360px, calc(100vw - 32px)); }
+  @media (max-width: 760px) {
+    #side { min-width: 0; padding: 10px 12px 18px; }
+    #map { min-height: 160px; }
+    #charts { height: 45%; }
+    #charts.on { flex-direction: column; }
+    #charts > div + div { border-left: 0; border-top: 1px solid var(--line); }
+    .grid3 { grid-template-columns: 1fr 1fr; }
+  }
 </style>
 </head>
 <body>
@@ -120,6 +142,9 @@
 
     <h2>Red del DEM</h2>
     <div id="net" class="small"></div>
+
+    <h2>Condicionar el DEM (quemado y rotura)</h2>
+    <div id="condBox" class="small"></div>
 
     <h2>Adopción</h2>
     <div id="adopted" class="small"></div>

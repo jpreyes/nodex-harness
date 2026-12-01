@@ -19,6 +19,7 @@ import { checkInputs as checkBridge } from "../../engine/src/ops/bridge.js";
 import { checkInputs as checkCulvert } from "../../engine/src/ops/culvert.js";
 import { MC } from "../../engine/src/mc/tables.js";
 import { INLET_CODES } from "../../engine/src/hydraulics/culvert.js";
+import { readDerivedStreams } from "../../engine/src/ops/watershed.js";
 
 /** Choices of the structure forms, from the MC tables the ops read. */
 const OPTIONS = {
@@ -125,8 +126,10 @@ export function reachApi(ctx) {
     const s = show(STORE, runId);
     if (!s.ok || s.manifest.op !== "watershed" || s.manifest.status !== "ok") bad(`run: ${runId} no es una corrida de cuenca terminada`);
     const f = s.files.find((x) => x.role === "streams");
-    if (!f) bad(`la corrida ${runId} no tiene red del DEM (streams.geojson): recalcule la cuenca`);
-    const gj = JSON.parse(readFileSync(f.path, "utf8"));
+    // a run without its own network may have one computed afterwards (nxh map, nxh streams), outside the run
+    const dv = f ? null : readDerivedStreams(STORE, runId);
+    if (!f && !dv?.derived?.pinnable) bad(`la corrida ${runId} no tiene red del DEM (streams.geojson): calcúlela en el visor o con nxh streams, o recalcule la cuenca`);
+    const gj = f ? JSON.parse(readFileSync(f.path, "utf8")) : dv;
     const frame = frameOf([[lon, lat], [lon + 1e-4, lat]]);
     const p0 = frame.fwd([lon, lat]);
     let best = null;
@@ -134,7 +137,7 @@ export function reachApi(ctx) {
       const q = frame.fwd(c), d = Math.hypot(q[0] - p0[0], q[1] - p0[1]);
       if (!best || d < best.d) best = { d, lon: c[0], lat: c[1], area: ft.properties.areas?.[i] ?? null };
     });
-    return { best, network: s.result.network };
+    return { best, network: f ? s.result.network : dv.network };
   }
 
   return async function handle(req, url, route) {

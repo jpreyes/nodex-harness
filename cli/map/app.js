@@ -25,7 +25,11 @@ let picked = null;     // { lon, lat, area } chosen on the network
 let vertices = [];     // [{ lat, lon, area }] of the drawn network
 
 // ------------------------------------------------------------------ map
-const map = L.map("map", { preferCanvas: true, zoomControl: true });
+// Controls stay readable in narrow panes (the desktop app's side browser, phones): the attribution has no
+// prefix and is cut with an ellipsis (full text on hover), the legend folds into a button and moves under
+// the layer control, the DEM label shortens, and the side panel can be hidden (layoutControls below).
+const map = L.map("map", { preferCanvas: true, zoomControl: true, attributionControl: false });
+L.control.attribution({ prefix: false, position: "bottomright" }).addTo(map);
 const canvas = L.canvas({ tolerance: 6 });
 const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
   { maxZoom: 21, maxNativeZoom: 17, attribution: "Esri World Imagery" });
@@ -37,23 +41,39 @@ const layers = {
   streams: L.layerGroup().addTo(map),
   basin: L.layerGroup().addTo(map),
   channel: L.layerGroup().addTo(map),
+  burn: L.layerGroup().addTo(map),
   points: L.layerGroup().addTo(map),
+  cond: L.layerGroup().addTo(map),
   pick: L.layerGroup().addTo(map),
 };
+const sideToggle = L.control({ position: "topleft" });
+sideToggle.onAdd = () => {
+  const b = el("button", { class: "maptool", type: "button", title: "Ocultar el panel", "aria-label": "Ocultar el panel" }, "⇤");
+  L.DomEvent.disableClickPropagation(b);
+  b.addEventListener("click", () => {
+    const off = document.body.classList.toggle("side-off");
+    b.textContent = off ? "☰" : "⇤";
+    b.title = off ? "Mostrar el panel" : "Ocultar el panel";
+    b.setAttribute("aria-label", b.title);
+    setTimeout(() => map.invalidateSize(), 50);
+  });
+  return b;
+};
+sideToggle.addTo(map);
 L.control.layers({ "Satélite (Esri)": sat, "OpenStreetMap": osm }, {
   "Red D8 del DEM": layers.streams, "Cuenca": layers.basin, "Cauce principal": layers.channel,
-  "Punto, exutorio y candidatos": layers.points,
-}).addTo(map);
+  "Quemado y roturas del DEM": layers.burn, "Punto, exutorio y candidatos": layers.points,
+}, { collapsed: true }).addTo(map);
 L.control.scale({ imperial: false }).addTo(map);
+const legendEl = el("details", { class: "legend legend-fold", open: "" }, el("summary", {}, "Leyenda"),
+  el("div", {}, el("i", { style: "height:2px;background:#8fe3ff" }), "cauce DEM pequeño"),
+  el("div", {}, el("i", { style: "height:6px;background:#1d4ed8" }), "cauce DEM grande"),
+  el("div", {}, el("i", { style: "height:3px;background:#ff3b30" }), "cauce principal"),
+  el("div", {}, el("i", { style: "height:10px;border:2px solid #ffd400" }), "cuenca"),
+  el("div", {}, el("i", { style: "height:0;border-top:3px dashed #ff2bd6" }), "línea quemada / rotura"));
+L.DomEvent.disableClickPropagation(legendEl);
 const legend = L.control({ position: "bottomright" });
-legend.onAdd = () => {
-  const d = el("div", { class: "legend" });
-  d.append(el("div", {}, el("i", { style: "height:2px;background:#8fe3ff" }), "cauce DEM pequeño"),
-    el("div", {}, el("i", { style: "height:6px;background:#1d4ed8" }), "cauce DEM grande"),
-    el("div", {}, el("i", { style: "height:3px;background:#ff3b30" }), "cauce principal"),
-    el("div", {}, el("i", { style: "height:10px;border:2px solid #ffd400" }), "cuenca"));
-  return d;
-};
+legend.onAdd = () => legendEl;
 legend.addTo(map);
 
 /** Which DEM the run routed on — shown next to the run and on the map, so a project or test DEM
@@ -63,9 +83,39 @@ function demLabel(d) {
   const res = `celda ${nf(d.resolution_m, 1)} m · ${d.crs}`;
   return d.source === "glo30" ? `DEM: Copernicus GLO-30 · ${res}` : `DEM del proyecto: ${d.file ?? "archivo del caso"} · ${res} (no es GLO-30)`;
 }
+const demShort = (d) => (!d ? "DEM: —" : d.source === "glo30" ? `GLO-30 · ${nf(d.resolution_m, 0)} m` : `DEM proyecto · ${nf(d.resolution_m, 1)} m`);
+const GLO30_NOTE = "Copernicus DEM GLO-30 © DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la ESA";
 const demBox = L.control({ position: "bottomleft" });
 demBox.onAdd = () => el("div", { class: "legend", id: "demBox" }, "DEM: —");
 demBox.addTo(map);
+let demNow = null, narrowNow = null;
+function renderDemBox() {
+  const db = $("demBox");
+  if (!db) return;
+  const d = demNow;
+  db.textContent = narrowNow ? demShort(d) : demLabel(d);
+  db.title = d ? `${demLabel(d)}${d.source === "glo30" ? `\n${GLO30_NOTE}` : ""}` : "";
+  db.style.background = d && d.source !== "glo30" ? "rgba(255,236,179,.95)" : "";
+  db.style.fontWeight = "600";
+}
+/** Narrow map (< 640 px) or tiny (< 420 px): legend folded under the layer control, short DEM label. */
+function layoutControls() {
+  const box = $("map");
+  const w = box.clientWidth;
+  const narrow = w < 640;
+  box.classList.toggle("narrow", narrow);
+  box.classList.toggle("tiny", w < 420);
+  box.style.setProperty("--mapw", `${w}px`);
+  if (narrow !== narrowNow) {
+    narrowNow = narrow;
+    legend.setPosition(narrow ? "topright" : "bottomright");
+    legendEl.open = !narrow;
+    renderDemBox();
+  }
+}
+layoutControls();
+if (typeof ResizeObserver === "function") new ResizeObserver(() => { layoutControls(); map.invalidateSize(); }).observe($("map"));
+else window.addEventListener("resize", () => { layoutControls(); map.invalidateSize(); });
 
 /** Colour and width by log(area) between the network threshold and the largest stream. */
 function streamStyle(area, t, amax) {
@@ -85,14 +135,9 @@ function nearestInLine(coords, latlng) {
 }
 
 function drawRun(run) {
-  for (const g of Object.values(layers)) g.clearLayers();
-  const db = $("demBox");
-  if (db) {
-    const d = run?.result?.dem;
-    db.textContent = d ? demLabel(d) : "DEM: —";
-    db.style.background = d && d.source !== "glo30" ? "rgba(255,236,179,.95)" : "";
-    db.style.fontWeight = "600";
-  }
+  for (const [k, g] of Object.entries(layers)) if (k !== "cond") g.clearLayers();
+  demNow = run?.result?.dem ?? null;
+  renderDemBox();
   vertices = [];
   const bounds = L.latLngBounds([]);
   const net = run?.result?.network;
@@ -136,6 +181,19 @@ function drawRun(run) {
       bounds.extend([lat, lon]);
     }
   }
+  // what the run burned and breached (burn.geojson): the conditioning it routed on
+  for (const f of run?.burn?.features ?? []) {
+    const p = f.properties ?? {};
+    if (f.geometry.type === "LineString") {
+      const ll = f.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+      const tip = p.role === "burn" ? `Línea quemada · ${esc(nf(p.depth_m, 1))} m · ${esc(p.width_cells)} celda(s)` : `Rotura en línea · ${esc(p.cells)} celdas · rebaja máx. ${esc(nf(p.max_lowering_m, 1))} m`;
+      L.polyline(ll, { color: p.role === "burn" ? "#ff2bd6" : "#ff9500", weight: 3, dashArray: "6 5", interactive: true }).bindTooltip(tip, { sticky: true }).addTo(layers.burn);
+    } else if (f.geometry.type === "Point") {
+      const [lon, lat] = f.geometry.coordinates;
+      L.circle([lat, lon], { radius: p.radius_m ?? 60, color: "#ff9500", weight: 2, fillOpacity: 0.15, dashArray: "4 3" })
+        .bindTooltip(`Rotura · radio ${esc(nf(p.radius_m, 0))} m · ${esc(p.cells)} celdas a ${esc(nf(p.z_m, 1))} m`).addTo(layers.burn);
+    }
+  }
   if (bounds.isValid()) map.fitBounds(bounds.pad(0.15));
   else if (state?.case?.site) map.setView([state.case.site.lat, state.case.site.lon], 13);
   if (picked) drawPick();
@@ -151,7 +209,8 @@ function drawPick() {
 
 map.on("click", (e) => {
   if (window.nxhMode && window.nxhMode !== "basin") return; // the reach and structure modes own the clicks
-  if (!vertices.length) { flash("info", "Esta corrida no tiene red del DEM; recalcule la cuenca para verla."); return; }
+  if (drawing) { addDrawPoint(e.latlng); return; }
+  if (!vertices.length) { flash("info", "Esta corrida no tiene red del DEM: calcúlela con el botón «Calcular la red D8 de esta corrida» (no modifica la corrida)."); return; }
   const p0 = map.latLngToContainerPoint(e.latlng);
   let best = null, bd = Infinity;
   for (const v of vertices) {
@@ -181,7 +240,7 @@ function renderPick() {
   }
   box.className = "small pick";
   const btn = el("button", { onclick: pinOutlet }, "Fijar como exutorio y recalcular");
-  if (!net || state.job) btn.disabled = true;
+  if (!net?.window_km || state.job) btn.disabled = true;
   box.replaceChildren(
     el("div", {}, el("b", {}, "Punto elegido sobre la red: "), `${km2(picked.area)} de área aportante`),
     el("div", { class: "muted" }, `lon ${picked.lon.toFixed(6)} · lat ${picked.lat.toFixed(6)} · ventana ${nf(net?.window_km, 3)} km`),
@@ -200,7 +259,7 @@ function renderState() {
   sel.replaceChildren(...s.runs.map((r) => {
     const t = r.startedAt?.replace("T", " ").slice(0, 19) ?? r.runId;
     const lab = r.status === "ok"
-      ? `${t} · ${km2(r.area_km2)} · ${r.quality === "verify" ? "por verificar" : "ok"}${r.pinned ? " · fijado" : ""}${r.adopted ? " · ADOPTADA" : ""}${r.streams ? "" : " · sin red"}`
+      ? `${t} · ${km2(r.area_km2)} · ${r.quality === "verify" ? "por verificar" : "ok"}${r.pinned ? " · fijado" : ""}${r.burned ? " · DEM quemado" : ""}${r.adopted ? " · ADOPTADA" : ""}${r.streams ? "" : r.derived ? " · red calculada después" : " · sin red"}`
       : `${t} · falló`;
     const o = el("option", { value: r.runId }, lab);
     if (r.runId === s.selected) o.selected = true;
@@ -244,9 +303,23 @@ function renderState() {
   for (const f of flags) fl.append(el("div", { class: "flag" }, el("b", {}, f.code), f.message));
 
   const n = run?.result?.network;
-  $("net").replaceChildren(n
-    ? el("div", {}, `Umbral ${km2(n.threshold_km2)} · ${nf(n.cells, 0)} celdas de cauce en ${nf(n.segments, 0)} tramos · celda ${nf(n.cell_m, 1)} m · ventana ${nf(n.window_km, 3)} km (${n.window_from === "boundary" ? "del polígono" : "centrada en " + nf(n.window_center?.lon, 5) + ", " + nf(n.window_center?.lat, 5)}).`)
-    : el("span", { class: "muted" }, "Esta corrida no tiene red del DEM (es anterior a la versión 0.12.0 del contrato o falló). Recalcule la cuenca para verla."));
+  const netBox = $("net");
+  netBox.replaceChildren(n
+    ? el("div", {}, `Umbral ${km2(n.threshold_km2)} · ${nf(n.cells, 0)} celdas de cauce en ${nf(n.segments, 0)} tramos · celda ${nf(n.cell_m, 1)} m · ` +
+      (n.window_km ? `ventana ${nf(n.window_km, 3)} km (${n.window_from === "boundary" ? "del polígono" : "centrada en " + nf(n.window_center?.lon, 5) + ", " + nf(n.window_center?.lat, 5)}).` : "ventana de la corrida."))
+    : el("span", { class: "muted" }, run?.status === "ok" ? "Esta corrida no tiene red del DEM (es anterior a la versión 0.12.0 del contrato)." : "Sin red del DEM."));
+  const dv = run?.derived;
+  if (dv) {
+    netBox.append(el("div", { class: "flag" }, el("b", {}, "red calculada después"),
+      `Calculada el ${dv.computed_at.replace("T", " ").slice(0, 16)} para la ventana del DEM de esta corrida; no es parte de la corrida ni de sus hashes (.nxh/derived/streams). ` +
+      (dv.dem.same_as_run === true ? "Mismo DEM que la corrida (sha256). " : dv.dem.same_as_run === false ? "¡El DEM de hoy no coincide con el de la corrida (sha256)! " : "") +
+      `Área en el exutorio de la corrida: ${km2(dv.outlet_area_km2)}${dv.run_area_km2 != null ? ` (corrida: ${km2(dv.run_area_km2)}${dv.mode === "boundary" ? ", polígono importado" : ""})` : ""}. ` +
+      (dv.pinnable ? "Fijar el exutorio sobre ella crea una corrida nueva." : dv.pin_note)));
+  } else if (run?.status === "ok" && !run.streams) {
+    netBox.append(el("div", { class: "muted" }, "Se puede calcular para la misma ventana del DEM, sin tocar la corrida (se guarda aparte, en .nxh/derived/streams):"),
+      el("button", { class: "small", onclick: () => deriveStreams(run.runId), ...(s.job ? { disabled: "" } : {}) }, "Calcular la red D8 de esta corrida"));
+  }
+  renderCond();
 
   const ad = $("adopted");
   ad.replaceChildren(s.adopted
@@ -320,6 +393,180 @@ $("adoptBtn").addEventListener("click", async () => {
   flash("ok", `Cuenca ${j.adopted.runId} adoptada en el caso.`);
   await load(run.runId, { keepView: true });
 });
+
+/** The D8 network of a run that has none, computed for its DEM window and kept outside the run. */
+async function deriveStreams(runId) {
+  busy(true, "Calculando la red D8 de la corrida (no la modifica)…", "mismo DEM y misma ventana de la corrida; con GLO-30 en caché tarda unos segundos");
+  try {
+    const j = await api("/api/streams", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId }) });
+    if (!j.ok) { flash("err", `No se calculó la red: ${j.error}`); return; }
+    flash(j.derived?.dem?.same_as_run === false ? "err" : "ok", j.inRun ? "La corrida ya trae su red." :
+      `Red D8 calculada para la ventana de la corrida${j.derived?.dem?.same_as_run === false ? ", pero el DEM de hoy no coincide con el de la corrida" : ""}. Haga clic sobre un cauce para fijar el exutorio (crea una corrida nueva).`);
+    await load(runId);
+  } finally { busy(false); }
+}
+
+// ------------------------------------------------------------------ DEM conditioning (burn, breach)
+// A draft the engineer draws or imports; "Recalcular" writes inputs.watershed.burn / breach and re-runs.
+let drawing = null;   // { kind: "burn" | "breachLine" | "breachPoint", pts: [[lon, lat]] }
+let cond = null;      // { lines: [[[lon, lat]]], path: { file, lines } | null, fromReach, depth, width, breach: [...] }
+const r7 = (v) => Math.round(v * 1e7) / 1e7;
+
+/** LineStrings of a GeoJSON object as [[lon, lat], ...]. */
+function linesOf(g) {
+  if (!g || typeof g !== "object") return [];
+  if (g.type === "FeatureCollection") return (g.features ?? []).flatMap(linesOf);
+  if (g.type === "Feature") return linesOf(g.geometry);
+  if (g.type === "GeometryCollection") return (g.geometries ?? []).flatMap(linesOf);
+  if (g.type === "LineString") return [g.coordinates];
+  if (g.type === "MultiLineString") return g.coordinates ?? [];
+  return [];
+}
+
+function condFromCase() {
+  const w = state?.watershed ?? {};
+  const b = w.burn ?? {};
+  return { lines: linesOf(b.lines), path: b.path ? { file: b.path, layer: b.layer ?? null, lines: null } : null, fromReach: b.from === "reach",
+    depth: b.depth_m ?? 5, width: b.width_cells ?? 1, breach: Array.isArray(w.breach) ? structuredClone(w.breach) : [] };
+}
+
+function drawCond() {
+  layers.cond.clearLayers();
+  if (!cond) return;
+  const st = { color: "#ff2bd6", weight: 3, opacity: 0.9 };
+  for (const l of cond.lines) L.polyline(l.map(([lon, lat]) => [lat, lon]), st).bindTooltip("Línea a quemar (borrador)").addTo(layers.cond);
+  for (const l of cond.path?.coords ?? []) L.polyline(l.map(([lon, lat]) => [lat, lon]), { ...st, dashArray: "2 6" }).bindTooltip(`Línea importada · ${esc(cond.path.file)}`).addTo(layers.cond);
+  for (const x of cond.breach) {
+    if (x.line) L.polyline(x.line.map(([lon, lat]) => [lat, lon]), { color: "#ff9500", weight: 4 }).bindTooltip("Rotura en línea (borrador)").addTo(layers.cond);
+    else L.circle([x.lat, x.lon], { radius: x.radius_m ?? 60, color: "#ff9500", weight: 2, fillOpacity: 0.2 }).bindTooltip(`Rotura (borrador) · radio ${esc(x.radius_m ?? 60)} m`).addTo(layers.cond);
+  }
+  if (drawing?.pts.length) {
+    const ll = drawing.pts.map(([lon, lat]) => [lat, lon]);
+    L.polyline(ll, { color: "#fff", weight: 2, dashArray: "4 4" }).addTo(layers.cond);
+    for (const p of ll) L.circleMarker(p, { radius: 4, color: "#000", weight: 1, fillColor: "#fff", fillOpacity: 1 }).addTo(layers.cond);
+  }
+}
+
+function addDrawPoint(latlng) {
+  const p = [r7(latlng.lng), r7(latlng.lat)];
+  if (drawing.kind === "breachPoint") {
+    cond.breach.push({ lon: p[0], lat: p[1], radius_m: Number($("brRad")?.value) || 60 });
+    drawing = null;
+  } else drawing.pts.push(p);
+  drawCond();
+  renderCond();
+}
+
+function finishDrawing() {
+  if (drawing && drawing.pts.length >= 2) {
+    if (drawing.kind === "burn") cond.lines.push(drawing.pts);
+    else cond.breach.push({ line: drawing.pts });
+  }
+  drawing = null;
+  drawCond();
+  renderCond();
+}
+
+async function importBurn(input) {
+  const f = input.files?.[0];
+  if (!f) return;
+  const ext = f.name.toLowerCase().split(".").pop();
+  if (ext === "geojson" || ext === "json") {
+    try {
+      const before = cond.lines.length;
+      const got = linesOf(JSON.parse(await f.text()));
+      cond.lines.push(...got.filter((l) => Array.isArray(l) && l.length >= 2));
+      flash(cond.lines.length > before ? "ok" : "err", cond.lines.length > before ? `${cond.lines.length - before} línea(s) de ${f.name} en el borrador.` : `${f.name} no tiene líneas.`);
+    } catch (e) { flash("err", `${f.name}: ${e.message}`); }
+    drawCond(); renderCond();
+    return;
+  }
+  busy(true, "Leyendo el archivo…", "queda en .nxh/inputs del caso, con su huella");
+  try {
+    const files = [];
+    for (const x of input.files) {
+      const buf = new Uint8Array(await x.arrayBuffer());
+      let s = "";
+      for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      files.push({ name: x.name, base64: btoa(s) });
+    }
+    const j = await api("/api/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files }) });
+    if (!j.ok || j.kind !== "gis") { flash("err", `No se leyó: ${j.error ?? "no es un KML/KMZ/shapefile"}`); return; }
+    const coords = j.gis.layers.flatMap((l) => l.features.filter((x) => x.type === "LineString").map((x) => x.coords.map((c) => [c[0], c[1]])));
+    if (!coords.length) { flash("err", `${j.file} no tiene líneas.`); return; }
+    cond.path = { file: j.file, layer: null, lines: coords.length, coords };
+    flash("ok", `${coords.length} línea(s) de ${j.file}: se quemarán todas (el archivo queda en el caso, con su huella).`);
+    drawCond(); renderCond();
+  } finally { busy(false); }
+}
+
+function condBody() {
+  const burn = (cond.lines.length || cond.path || cond.fromReach) ? {
+    ...(cond.lines.length ? { lines: { type: "MultiLineString", coordinates: cond.lines } } : {}),
+    ...(cond.fromReach ? { from: "reach" } : {}),
+    ...(cond.path ? { path: cond.path.file, ...(cond.path.layer ? { layer: cond.path.layer } : {}) } : {}),
+    depth_m: cond.depth, width_cells: cond.width,
+  } : null;
+  return { burn, breach: cond.breach.length ? cond.breach : null };
+}
+
+async function applyCond(body) {
+  busy(true, body.burn || body.breach ? "Recalculando la cuenca sobre el DEM condicionado…" : "Recalculando la cuenca sin condicionar el DEM…");
+  try {
+    const j = await api("/api/burn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!j.ok) { flash("err", `No se recalculó: ${j.error}${j.restored ? " (el caso quedó como estaba)" : ""}`); if (j.runId) await load(state.selected, { keepView: true }); return; }
+    cond = null;
+    drawing = null;
+    layers.cond.clearLayers();
+    flash("ok", `Cuenca recalculada (${j.runId})${body.burn || body.breach ? " sobre el DEM quemado/roto: revise la red, el área y la alerta dem_burned antes de adoptarla" : ""}.`);
+    await load(j.runId);
+  } finally { busy(false); }
+}
+
+function renderCond() {
+  const box = $("condBox");
+  if (!box || !state) return;
+  if (!cond) cond = condFromCase();
+  const w = state.watershed ?? {};
+  const has = w.burn != null || w.breach != null;
+  const btn = (label, fn, cls = "small secondary", dis = false) => el("button", { class: cls, onclick: fn, ...(dis ? { disabled: "" } : {}) }, label);
+  const depth = el("input", { type: "number", min: "0.5", max: "50", step: "0.5", value: String(cond.depth) });
+  depth.addEventListener("change", () => { cond.depth = Number(depth.value) || 5; });
+  const width = el("select", { class: "inl" }, ...[1, 3, 5, 7].map((k) => { const o = el("option", { value: String(k) }, `${k} celda${k > 1 ? "s" : ""}`); if (k === cond.width) o.selected = true; return o; }));
+  width.addEventListener("change", () => { cond.width = Number(width.value); });
+  const rad = el("input", { type: "number", id: "brRad", min: "10", max: "500", step: "10", value: "60" });
+  const file = el("input", { type: "file", accept: ".kml,.kmz,.zip,.shp,.dbf,.prj,.shx,.cpg,.geojson,.json", multiple: "" });
+  file.addEventListener("change", () => importBurn(file));
+  const reach = el("input", { type: "checkbox", ...(cond.fromReach ? { checked: "" } : {}), ...(state.case.reachAxis ? {} : { disabled: "" }) });
+  reach.addEventListener("change", () => { cond.fromReach = reach.checked; });
+  const nBreach = cond.breach.length;
+  const cur = has
+    ? `En el caso: ${w.burn ? `quemado ${w.burn.depth_m ?? 5} m en ${w.burn.width_cells ?? 1} celda(s) (${[w.burn.lines ? "líneas dibujadas" : null, w.burn.from === "reach" ? "eje del tramo" : null, w.burn.path ?? null].filter(Boolean).join(", ")})` : "sin quemado"}; ${w.breach?.length ?? 0} rotura(s).`
+    : "El caso no condiciona el DEM (por defecto: sin quemado ni roturas).";
+  box.replaceChildren(
+    el("div", { class: "muted" }, "Si la red del DEM no sigue el río (valle plano, terraplén de camino), queme la línea del río o rompa el terraplén donde está la alcantarilla o el puente. " +
+      "Cambia solo el ruteo (red, cuenca, cauce); las cotas son las del DEM original. La corrida lo registra (alerta dem_burned, burn.geojson)."),
+    el("div", {}, el("b", {}, cur)),
+    drawing
+      ? el("div", { class: "pick" }, drawing.kind === "breachPoint" ? "Haga clic en el mapa donde está la obra (alcantarilla o puente)."
+        : `Haga clic en el mapa para agregar vértices (${drawing.pts.length})${drawing.kind === "breachLine" ? ", de un pie del terraplén al otro" : ", siguiendo el río"}.`,
+      el("div", { class: "row" }, drawing.kind !== "breachPoint" ? btn("Terminar línea", finishDrawing, "small", drawing.pts.length < 2) : null, btn("Cancelar", () => { drawing = null; drawCond(); renderCond(); })))
+      : el("div", { class: "row" },
+        btn("Dibujar línea a quemar", () => { drawing = { kind: "burn", pts: [] }; picked = null; drawPick(); renderCond(); }),
+        btn("Rotura en un punto", () => { drawing = { kind: "breachPoint", pts: [] }; renderCond(); }),
+        btn("Rotura en línea", () => { drawing = { kind: "breachLine", pts: [] }; renderCond(); })),
+    el("div", { class: "grid2" }, el("label", {}, "profundidad (m)", depth), el("label", {}, "ancho", width)),
+    el("div", { class: "grid2" }, el("label", {}, "radio de rotura (m)", rad), el("label", {}, "importar líneas (KML/KMZ/shape/GeoJSON)", file)),
+    el("label", { class: "small" }, reach, " quemar el eje del tramo", state.case.reachAxis ? "" : " (el caso no tiene eje)"),
+    el("div", { class: "small" }, `Borrador: ${cond.lines.length} línea(s) dibujada(s)${cond.path ? `, ${cond.path.lines ?? "las"} línea(s) de ${cond.path.file}` : ""}${cond.fromReach ? ", eje del tramo" : ""}; ${nBreach} rotura(s).`),
+    el("div", { class: "row" },
+      btn("Recalcular con este condicionamiento", () => { const b = condBody(); if (!b.burn && !b.breach) { flash("err", "El borrador está vacío: dibuje o importe una línea, o marque una rotura."); return; } applyCond(b); }, "small", !!state.job || !!drawing),
+      btn("Vaciar borrador", () => { cond = { lines: [], path: null, fromReach: false, depth: cond.depth, width: cond.width, breach: [] }; drawCond(); renderCond(); }),
+      has ? btn("Quitar el condicionamiento y recalcular", () => applyCond({ burn: null, breach: null }), "small secondary", !!state.job) : null),
+    w.outlet?.window_km != null ? el("div", { class: "muted" }, "El exutorio está fijado: debe seguir sobre un cauce del DEM condicionado; si no, la corrida falla, el caso queda como estaba y hay que fijarlo de nuevo sobre la red nueva.") : null,
+  );
+  drawCond();
+}
 
 load().catch((e) => flash("err", String(e?.message ?? e)));
 

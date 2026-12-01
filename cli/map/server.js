@@ -11,11 +11,12 @@
 
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { join, resolve, basename, dirname } from "node:path";
+import { join, resolve, basename, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { run, show, defaultStore, CONTRACT_VERSION } from "../../engine/src/index.js";
 import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+import { streamsForRun, readDerivedStreams, derivedStreamsPath, checkCondition } from "../../engine/src/ops/watershed.js";
 import { reachApi } from "./reach-api.js";
 import { terrainApi } from "./terrain-api.js";
 
@@ -78,6 +79,9 @@ function watershedRuns(store, adoptedId) {
       mode: r?.mode ?? null,
       pinned: !!(r?.outlet?.pinned ?? snap?.inputs?.watershed?.outlet?.window_km != null),
       streams: m.outputs.some((o) => o.role === "streams"),
+      // a network computed afterwards for a run that has none (outside the run, not in its hashes)
+      derived: !m.outputs.some((o) => o.role === "streams") && existsSync(derivedStreamsPath(store, m.runId)),
+      burned: m.outputs.some((o) => o.role === "burn"),
       adopted: m.runId === adoptedId,
     };
   });
@@ -88,7 +92,7 @@ function runDetail(store, runId) {
   const s = show(store, runId);
   if (!s.ok) throw new HttpError(404, s.error.message);
   const m = s.manifest;
-  const out = { runId, status: m.status, intact: s.intact, startedAt: m.startedAt, error: m.error?.message ?? null, basin: null, streams: null, result: null };
+  const out = { runId, status: m.status, intact: s.intact, startedAt: m.startedAt, error: m.error?.message ?? null, basin: null, streams: null, burn: null, derived: null, result: null };
   if (m.status !== "ok") return out;
   const r = s.result;
   out.result = {
@@ -96,10 +100,19 @@ function runDetail(store, runId) {
     values: (r.values ?? []).map(({ id, label, value, unit }) => ({ id, label, value, unit })),
     outlet: r.outlet, network: r.network ?? null,
     dem: r.dem ? { name: r.dem.name, source: r.dem.source, file: r.dem.file ?? null, resolution_m: r.dem.resolution_m, crs: r.dem.crs, window_km: r.dem.window_km, expansions: r.dem.expansions } : null,
+    conditioning: r.conditioning ? { burn: r.conditioning.burn ?? null, breach: r.conditioning.breach ?? [], cells_changed: r.conditioning.cells_changed } : null,
     inputs: r.values?.[0]?.inputs ?? null,
   };
   for (const f of s.files) {
-    if (f.role === "basin" || f.role === "streams") out[f.role] = readJson(f.path);
+    if (f.role === "basin" || f.role === "streams" || f.role === "burn") out[f.role] = readJson(f.path);
+  }
+  if (!out.streams && m.op === "watershed") {
+    const dv = readDerivedStreams(store, runId);
+    if (dv) {
+      out.streams = dv;
+      out.derived = dv.derived;
+      out.result.network = dv.derived.pinnable ? dv.network : { ...dv.network, window_km: null, window_center: null };
+    }
   }
   return out;
 }
@@ -137,11 +150,13 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
       if (want && !RUN_ID_RE.test(want)) throw new HttpError(400, "run: no es un runId");
       // by default: the adopted run if it has the D8 network, else the newest one that has it
       const okRuns = runs.filter((r) => r.status === "ok");
-      const sel = want ?? (okRuns.find((r) => r.adopted && r.streams) ?? okRuns.find((r) => r.streams) ?? okRuns.find((r) => r.adopted) ?? okRuns[0] ?? runs[0])?.runId ?? null;
+      const net = (r) => r.streams || r.derived;
+      const sel = want ?? (okRuns.find((r) => r.adopted && net(r)) ?? okRuns.find(net) ?? okRuns.find((r) => r.adopted) ?? okRuns[0] ?? runs[0])?.runId ?? null;
       return {
         ok: true,
         contractVersion: CONTRACT_VERSION,
-        case: { file: basename(CASE), name: data.name ?? null, site: data.site ?? null, structure: data.structure?.type ?? null },
+        case: { file: basename(CASE), name: data.name ?? null, site: data.site ?? null, structure: data.structure?.type ?? null,
+          reachAxis: Array.isArray(data.inputs?.reach?.axis) && data.inputs.reach.axis.length >= 2 },
         watershed: data.inputs?.watershed ?? null,
         adopted,
         job: lock.job ? { startedAt: lock.job.startedAt, op: lock.job.op ?? "watershed" } : null,
@@ -171,6 +186,61 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
           writeFileSync(CASE, bytes);
           log(`watershed falló (${out.runId ?? "sin corrida"}): ${out.error?.message ?? JSON.stringify(out.errors)}`);
           return { ok: false, runId: out.runId ?? null, restored: true, error: out.error?.message ?? (out.errors ?? []).map((e) => `${e.path}: ${e.message}`).join("; ") };
+        }
+        log(`watershed ${out.runId}: ${out.result.values.find((v) => v.id === "area")?.value} km²`);
+        return { ok: true, runId: out.runId, quality: out.result.quality };
+      } finally {
+        lock.job = null;
+      }
+    }
+    if (route === "POST /api/streams") {
+      // the D8 network of a run that has none: computed again for its DEM window, kept outside the run
+      const b = await body(req);
+      if (!isObj(b) || typeof b.runId !== "string" || !RUN_ID_RE.test(b.runId)) throw new HttpError(400, "cuerpo: { runId, force? }");
+      if (lock.job) throw new HttpError(409, "ya hay una corrida en curso");
+      lock.job = { startedAt: new Date().toISOString(), op: "streams" };
+      try {
+        log(`red D8 de la corrida ${b.runId}: calculando (no modifica la corrida)…`);
+        const out = await streamsForRun({ casePath: CASE, store: STORE, runId: b.runId, force: b.force === true });
+        if (!out.ok) return { ok: false, error: out.error };
+        const d = out.streams.derived;
+        log(out.inRun ? `la corrida ${b.runId} ya trae su red` : `red D8 de ${b.runId}: ${out.streams.features.length} tramos${out.cached ? " (ya calculada)" : ""}${d?.dem?.same_as_run === false ? " · ¡el DEM no coincide con el de la corrida!" : ""}`);
+        return { ok: true, runId: b.runId, inRun: out.inRun, cached: !!out.cached, derived: d ?? null };
+      } finally {
+        lock.job = null;
+      }
+    }
+    if (route === "POST /api/burn") {
+      // DEM conditioning: write inputs.watershed.burn / breach (null removes them) and re-run watershed
+      const b = await body(req, 1024 * 1024);
+      if (!isObj(b) || !("burn" in b || "breach" in b)) throw new HttpError(400, "cuerpo: { burn?: { lines | from | path, depth_m?, width_cells?, layer? } | null, breach?: [...] | null }");
+      const w = { ...(b.burn != null ? { burn: b.burn } : {}), ...(b.breach != null ? { breach: b.breach } : {}) };
+      const errs = checkCondition(w);
+      if (errs.length) throw new HttpError(400, errs.join("; "));
+      if (isObj(b.burn) && b.burn.path != null) {
+        const abs = resolve(dirname(CASE), b.burn.path);
+        if (!abs.startsWith(dirname(CASE) + sep) || !existsSync(abs)) throw new HttpError(400, "burn.path: un archivo dentro de la carpeta del caso");
+      }
+      if (lock.job) throw new HttpError(409, "ya hay una corrida en curso");
+      const { bytes, data, eol } = readCaseFile(CASE);
+      const next = structuredClone(data);
+      if (!isObj(next.inputs)) next.inputs = {};
+      if (!isObj(next.inputs.watershed)) next.inputs.watershed = {};
+      for (const k of ["burn", "breach"]) {
+        if (!(k in b)) continue;
+        if (b[k] == null) delete next.inputs.watershed[k];
+        else next.inputs.watershed[k] = b[k];
+      }
+      lock.job = { startedAt: new Date().toISOString(), op: "watershed" };
+      try {
+        writeCaseFile(CASE, next, eol);
+        log(`condicionamiento del DEM: ${next.inputs.watershed.burn ? "quemado" : "sin quemado"}, ${next.inputs.watershed.breach?.length ?? 0} rotura(s): corriendo watershed…`);
+        const out = await run("watershed", CASE);
+        if (!out.ok) {
+          writeFileSync(CASE, bytes);
+          const error = out.error?.message ?? (out.errors ?? []).map((e) => `${e.path}: ${e.message}`).join("; ");
+          log(`watershed falló (${out.runId ?? "sin corrida"}): ${error}`);
+          return { ok: false, runId: out.runId ?? null, restored: true, error };
         }
         log(`watershed ${out.runId}: ${out.result.values.find((v) => v.id === "area")?.value} km²`);
         return { ok: true, runId: out.runId, quality: out.result.quality };
