@@ -103,7 +103,12 @@ export default {
       v("channel_length", "Longitud del cauce principal", m.channel_length_km, "km", "recorrido de flujo D8 más largo, desde la divisoria hasta el exutorio"),
       v("channel_drop", "Desnivel del cauce principal", m.channel_drop_m, "m", "cota inicial − cota del exutorio, sobre el DEM condicionado"),
       v("channel_slope", "Pendiente media del cauce", m.channel_slope, "m/m", "desnivel / longitud"),
-      v("channel_slope_ts", "Pendiente equivalente del cauce", m.channel_slope_ts, "m/m", "Taylor–Schwarz en 10 tramos de igual longitud"),
+      v("channel_slope_ts", "Pendiente equivalente del cauce", m.channel_slope_ts, "m/m",
+        m.channel_flats?.length ? "Taylor–Schwarz en 10 tramos de igual longitud, sin los tramos a cota constante del DEM (embalses, tranques, depresiones rellenadas)" : "Taylor–Schwarz en 10 tramos de igual longitud"),
+      ...(m.channel_flats?.length ? [
+        v("channel_flat_length", "Longitud del cauce a cota constante", m.channel_flats.reduce((a, f) => a + f.length_km, 0), "km", `tramos planos de ${300} m o más en el perfil del DEM condicionado (${m.channel_flats.map((f) => `cota ${f.z.toFixed(1)} m`).join("; ")})`),
+        v("channel_slope_ts_all", "Pendiente equivalente con los tramos planos", m.channel_slope_ts_all, "m/m", "Taylor–Schwarz en 10 tramos sobre el perfil completo (referencia)"),
+      ] : []),
       v("centroid_channel_length", "Longitud al centro de gravedad", m.centroid_channel_length_km, "km", "distancia por el cauce desde el exutorio hasta el punto del cauce más cercano al centroide"),
       v("depression_share", "Fracción de la cuenca en depresiones rellenadas", m.depression_share, "-", "celdas donde el DEM condicionado supera al original en más de 5 cm / celdas de la cuenca"),
       v("outlet_lon", "Longitud del exutorio", m.outlet_lon, "°", "centro de la celda del exutorio adoptado, WGS84"),

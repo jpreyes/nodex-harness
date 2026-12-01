@@ -359,6 +359,39 @@ def longest_path(rt, catch, outlet, select=None):
     return path
 
 
+FLAT_RUN_M = 300.0   # a channel at one constant elevation this long is a water body or a filled depression
+FLAT_DZ = 0.01
+FLAT_FLAG_SHARE = 0.10  # flag for verification when flat runs are this share of the main channel or more
+
+
+def flat_runs(cum, z, min_len=FLAT_RUN_M):
+    """Runs of the channel profile at one constant elevation, at least min_len long: GLO-30 flattens
+    lakes, reservoirs and tailings ponds, and filling leaves depressions flat. [(i, j)] index pairs."""
+    runs, i = [], 0
+    while i < len(z) - 1:
+        j = i
+        while j + 1 < len(z) and abs(z[j + 1] - z[i]) < FLAT_DZ:
+            j += 1
+        if cum[j] - cum[i] >= min_len:
+            runs.append((i, j))
+        i = max(j, i + 1)
+    return runs
+
+
+def without_flats(cum, z, runs):
+    """The profile with each flat run collapsed to a point: same drop, length of the flowing channel."""
+    skip, out_c, out_z, removed = set(), [], [], 0.0
+    for i, j in runs:
+        skip.update(range(i + 1, j + 1))
+    for k in range(len(z)):
+        if k in skip:
+            removed += cum[k] - cum[k - 1]
+            continue
+        out_c.append(cum[k] - removed)
+        out_z.append(z[k])
+    return out_c, out_z
+
+
 def taylor_schwarz(cum, z, n=10):
     L = cum[-1]
     if L <= 0 or len(cum) < 2:
@@ -400,6 +433,8 @@ def morphometry(rt, m, outlet, poly_override=None, catch=None):
         cum.append(cum[-1] + res * (math.sqrt(2) if (r1 != r2 and c1 != c2) else 1.0))
     zp = [float(rt.filled[r, c]) for r, c in path]
     L = cum[-1]
+    flats = flat_runs(cum, zp)
+    cum_flow, z_flow = without_flats(cum, zp, flats)
     H = zp[0] - zp[-1] if zp else 0.0
 
     rows, cols = np.nonzero(m)
@@ -415,7 +450,9 @@ def morphometry(rt, m, outlet, poly_override=None, catch=None):
         "z_min": float(z.min()) if z.size else None, "z_max": float(z.max()) if z.size else None,
         "z_mean": float(z.mean()) if z.size else None, "slope_mean": slope_mean,
         "channel_length_km": L / 1000, "channel_drop_m": H,
-        "channel_slope": H / L if L > 0 else None, "channel_slope_ts": taylor_schwarz(cum, zp),
+        "channel_slope": H / L if L > 0 else None, "channel_slope_ts": taylor_schwarz(cum_flow, z_flow),
+        "channel_slope_ts_all": taylor_schwarz(cum, zp),
+        "channel_flats": [{"from_km": (L - cum[j]) / 1000, "to_km": (L - cum[i]) / 1000, "length_km": (cum[j] - cum[i]) / 1000, "z": zp[i]} for i, j in flats],
         "centroid_channel_length_km": (L - cum[j]) / 1000, "centroid_xy": (cx, cy),
         "depression_share": depressions, "nodata_cells": int((m & (rt.raw == NODATA)).sum()),
         "channel_xy": pts, "poly_present": poly_present, "poly_exact": poly_exact,
@@ -547,6 +584,14 @@ def run(req):
         flags.append({"code": "flat_divide", "message": f"terreno plano o con depresiones (pendiente media {mo['slope_mean'] * 100:.1f} %, "
                                                          f"{mo['depression_share'] * 100:.0f} % de la cuenca en depresiones rellenadas): "
                                                          "divisoria incierta, revisión manual obligatoria"})
+    fl = mo["channel_flats"]
+    tot = sum(f["length_km"] for f in fl)
+    if fl and tot >= FLAT_FLAG_SHARE * mo["channel_length_km"]:
+        where = "; ".join(f"{f['length_km']:.1f} km a cota {f['z']:.1f} m, entre {f['from_km']:.1f} y {f['to_km']:.1f} km del exutorio" for f in fl)
+        flags.append({"code": "channel_flat_reach",
+                      "message": f"el cauce principal cruza {tot:.1f} km a cota constante ({where}): el DEM aplana embalses, tranques y lagos, "
+                                 "y el relleno deja planas las depresiones. La pendiente equivalente (Taylor–Schwarz) se calcula sin esos tramos; "
+                                 "revise si hay un embalse o tranque en el cauce, que además lamina la crecida"})
     if mo["nodata_cells"]:
         flags.append({"code": "nodata_in_basin", "message": f"{mo['nodata_cells']} celdas sin dato del DEM dentro de la cuenca"})
 

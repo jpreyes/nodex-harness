@@ -102,3 +102,28 @@ test("a basin cut by the edge of the project DEM fails (run recorded), and bad i
   assert.equal(bad.exitCode, 1);
   assert.deepEqual(bad.error.inputErrors.map((e) => e.split(":")[0]), ["outlet", "snap.pick"]);
 });
+
+test("channel slope: Taylor–Schwarz leaves out reaches at one constant elevation (DEM-flattened reservoirs)", { skip }, () => {
+  const code = `
+import sys, json; sys.path.insert(0, ${JSON.stringify(fileURLToPath(new URL("../engine/py", import.meta.url)))})
+from watershed import flat_runs, without_flats, taylor_schwarz
+cum = [30.0 * k for k in range(334)]                      # 10 km, 30 m cells, upstream → outlet
+uni = [500 - 0.05 * c for c in cum]
+z = []
+for c in cum:                                             # 0,05; a 3 km pond at 350 m; a 300 m dam face; 0,05
+    z.append(500 - 0.05 * c if c <= 3000 else 350.0 if c <= 6000 else max(200.0, 350 - 0.5 * (c - 6000)) if c <= 6300 else 200 - 0.05 * (c - 6300))
+runs = flat_runs(cum, z)
+cf, zf = without_flats(cum, z, runs)
+print(json.dumps({"uni_runs": flat_runs(cum, uni), "uni_ts": taylor_schwarz(cum, uni), "runs": [[cum[i], cum[j]] for i, j in runs],
+                  "len": cf[-1], "drop": zf[0] - zf[-1], "ts": taylor_schwarz(cf, zf), "ts_all": taylor_schwarz(cum, z)}))`;
+  const r = spawnSync(pythonPath(), ["-I", "-c", code], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.deepEqual(o.uni_runs, []);
+  assert.ok(Math.abs(o.uni_ts - 0.05) < 1e-9, "uniform slope: Taylor–Schwarz is the slope");
+  assert.equal(o.runs.length, 1);
+  assert.ok(Math.abs(o.runs[0][0] - 3000) <= 30 && Math.abs(o.runs[0][1] - 6000) <= 30, JSON.stringify(o.runs));
+  assert.ok(Math.abs(o.drop - 484.5) < 1e-6 && Math.abs(o.len - 6990) < 1e-6, `flowing profile: ${o.len} m, drop ${o.drop} m`);
+  assert.ok(o.ts > 0.04 && o.ts <= o.drop / o.len, `TS without the pond ${o.ts}`);
+  assert.ok(o.ts_all < 0.005, `TS with the pond collapses: ${o.ts_all}`);
+});

@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.8.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.8.1** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.8.0",
+  "contractVersion": "0.8.1",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -121,11 +121,11 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 
 **Snap.** Se buscan las celdas de cauce dentro del radio y se agrupan por cauce: dos celdas son del mismo cauce si una drena a la otra dentro del radio sin una confluencia que más que duplique el área. Cada grupo es un candidato, ordenado de mayor a menor área; su exutorio es la celda de ese cauce más cercana al punto. Si el cauce elegido no es el más cercano al punto y el caso no fija `pick` con un número ni usa `radius_m: 0`, la cuenca queda **por verificar**: es el caso de un clic sobre un estero que salta al río (un mismo clic puede dar 1 km² o 100 km²).
 
-**Valores** (`values[].id`): `area` (km², conteo de celdas; en modo `boundary`, área del polígono), `perimeter` (km, contorno simplificado con tolerancia de una celda), `compactness` (Kc de Gravelius), `z_outlet`, `z_min`, `z_max`, `z_mean` (m), `slope_mean` (m/m, promedio de la pendiente por celda), `depression_share` (fracción de la cuenca en depresiones rellenadas), `channel_length` (km, recorrido de flujo más largo hasta la divisoria), `channel_drop` (m), `channel_slope` (m/m, desnivel / longitud), `channel_slope_ts` (m/m, Taylor–Schwarz en 10 tramos), `centroid_channel_length` (km, distancia por el cauce desde el exutorio hasta el punto más cercano al centroide), `outlet_lon`, `outlet_lat`, `snap_distance` (m), `centroid_lon`, `centroid_lat`.
+**Valores** (`values[].id`): `area` (km², conteo de celdas; en modo `boundary`, área del polígono), `perimeter` (km, contorno simplificado con tolerancia de una celda), `compactness` (Kc de Gravelius), `z_outlet`, `z_min`, `z_max`, `z_mean` (m), `slope_mean` (m/m, promedio de la pendiente por celda), `depression_share` (fracción de la cuenca en depresiones rellenadas), `channel_length` (km, recorrido de flujo más largo hasta la divisoria), `channel_drop` (m), `channel_slope` (m/m, desnivel / longitud), `channel_slope_ts` (m/m, Taylor–Schwarz en 10 tramos sobre el perfil sin los tramos a cota constante de 300 m o más: el DEM aplana embalses, tranques y lagos, y el relleno deja planas las depresiones; un tramo plano entero hace colapsar la fórmula), `channel_flat_length` (km) y `channel_slope_ts_all` (m/m, con los tramos planos, como referencia) cuando hay tramos planos, `centroid_channel_length` (km, distancia por el cauce desde el exutorio hasta el punto más cercano al centroide), `outlet_lon`, `outlet_lat`, `snap_distance` (m), `centroid_lon`, `centroid_lat`.
 
 **Además del contrato de §5,** `result` lleva:
 - `quality`: `"ok"` o `"verify"`. Con `"verify"`, la cuenca no debe alimentar el caudal de diseño sin que el ingeniero la confirme en `adopted`.
-- `flags`: `[{ code, message }]`. Códigos: `snap_ambiguous`, `small_basin_dem` (menos de 2 km² con un DEM de 25 m o más), `tiny_basin` (menos de 0,1 km²), `flat_divide` (pendiente media bajo 3 % o más del 5 % de la cuenca en depresiones rellenadas), `nodata_in_basin`, `boundary_mismatch` (modo `boundary`: IoU bajo 0,7 o diferencia de área sobre 15 % contra la cuenca del DEM).
+- `flags`: `[{ code, message }]`. Códigos: `snap_ambiguous`, `small_basin_dem` (menos de 2 km² con un DEM de 25 m o más), `tiny_basin` (menos de 0,1 km²), `flat_divide` (pendiente media bajo 3 % o más del 5 % de la cuenca en depresiones rellenadas), `nodata_in_basin`, `channel_flat_reach` (los tramos a cota constante suman el 10 % o más del cauce principal: probable embalse, tranque o lago, que además lamina la crecida), `boundary_mismatch` (modo `boundary`: IoU bajo 0,7 o diferencia de área sobre 15 % contra la cuenca del DEM).
 - `outlet`: el punto pedido, el exutorio adoptado, `pick` y `candidates` (`index`, `lon`, `lat`, `area_km2`, `distance_m`).
 - `dem`: fuente, resolución, CRS, ventana, teselas, SHA-256 del raster usado, ampliaciones y atribución.
 - `comparison` (modo `boundary`): área de la cuenca del DEM e IoU contra el polígono.
@@ -388,6 +388,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.8.1** (2026-12-01): `watershed` calcula la pendiente de Taylor–Schwarz sin los tramos del cauce a cota constante (antes un embalse aplanado por el DEM la hacía colapsar: Pupío 0,0008 → 0,078 m/m), con `channel_flat_length`, `channel_slope_ts_all` y la alerta `channel_flat_reach`.
 - **0.8.0** (2026-12-01): op `report` (memoria hidráulica DOCX desde las corridas adoptadas, sin recalcular; borrador si la cadena no calza). Nuevas claves de adopción: `adopted.culvert` y `adopted.bridge`.
 - **0.7.1** (2026-12-01): `bridge` acepta n por subsección (`{ left, channel, right }` con `sections[].banks`); koi-flow fijado en `c841438`, que agrega la rugosidad compuesta al remanso.
 - **0.7.0** (2026-12-01): op `bridge` (eje 1D con presión y vertedero, revancha, socavación general, en pilas y en estribos). Tablas de 3.707.4 en `engine/data/mc-v3-2019.json`.
