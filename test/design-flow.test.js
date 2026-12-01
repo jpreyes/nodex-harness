@@ -85,7 +85,10 @@ test("Linsley UH governs for 25–4.500 km², with the basin read from an adopte
   assert.equal(out.result.tc.hu.min, out.result.tc.formulas.california.min);
   const ref = huPeak({ zone: "I", A: 129.07, tc_h: out.result.tc.hu.min / 60, P: m.P_tc, CN: val(out, "CN"), basin: { L: 17.05, Lg: 7.56, S: 0.103 } });
   assert.ok(near(val(out, "q_design_T100"), ref.Qp, 1e-12));
-  assert.deepEqual(out.result.flags.map((f) => f.code), ["hu_beyond_dga_T"], "only the note that T = 150 exceeds the DGA validation");
+  // the snow line of Tabla 2.1 at 31,98° S (≈ 2.140 m) is under z_max = 2.398 m and this run has no hypsometry:
+  // the pluvial area cannot be cut and the total area is used (flagged)
+  assert.deepEqual(out.result.flags.map((f) => f.code), ["pluvial_area_unknown", "hu_beyond_dga_T"], "only the total-area note and that T = 150 exceeds the DGA validation");
+  assert.equal(out.result.pluvial.A_km2, 129.07);
   const big = await run("design_flow", writeCase(d, caseOf({ rainfall: { idfStation: "Illapel", T: [100] }, design_flow: { basin: { A_km2: 6000, L_km: 150, Lg_km: 70, S: 0.02, H_m: 3000, Hm_m: 1500, lat: -31 }, tc: { min: 900 } } }), "big.hidro.json"));
   assert.equal(big.ok, true, JSON.stringify(big.error));
   assert.equal(big.result.governs, null);

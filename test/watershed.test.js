@@ -58,6 +58,28 @@ test("watershed delineates the analytic catchment and records basin.geojson with
   assert.equal(query(store, out.runId, "area").value.value, val(out, "area"));
 });
 
+test("hypsometric curve: area below each elevation matches the analytic valley; the top level is the whole basin", { skip }, async () => {
+  const { d, g } = valley();
+  const out = await run("watershed", writeCase(d, wsCase(g)));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const h = out.result.hypsometry;
+  assert.equal(h.levels, 51);
+  assert.equal(h.z_m.length, 51);
+  for (let k = 1; k < 51; k++) {
+    assert.ok(h.z_m[k] > h.z_m[k - 1] && h.area_below_km2[k] >= h.area_below_km2[k - 1], `monotonic at ${k}`);
+    assert.ok(h.channel_length_km[k] >= h.channel_length_km[k - 1] - 1e-9, `the longest path below a higher level is not shorter (${k})`);
+  }
+  assert.ok(Math.abs(h.z_m[0] - val(out, "z_min")) < 0.01 && Math.abs(h.z_m[50] - val(out, "z_max")) < 0.01);
+  assert.ok(near(h.area_below_km2[50], val(out, "area"), 1e-4));
+  assert.ok(near(h.channel_length_km[50], val(out, "channel_length"), 1e-4) && near(h.centroid_channel_length_km[50], val(out, "centroid_channel_length"), 1e-3));
+  assert.ok(Math.abs(h.z_mean_m[50] - val(out, "z_mean")) < 0.01);
+  // synthetic_dem.py: z = 0,5·(299 − i) + |j − 100| + 100 on the cells i 40..250, |j − 100| ≤ 50, i + |j − 100| ≤ 250 (10 m cells)
+  const below = (zk) => { let n = 0; for (let i = 40; i <= 250; i++) for (let dj = -50; dj <= 50; dj++) if (i + Math.abs(dj) <= 250 && 0.5 * (299 - i) + Math.abs(dj) + 100 <= zk) n++; return n * 1e-4; };
+  for (const k of [10, 25, 40]) assert.ok(near(h.area_below_km2[k], below(h.z_m[k]), 0.03), `level ${k}: ${h.area_below_km2[k]} vs ${below(h.z_m[k])}`);
+  const hi = val(out, "hypsometric_integral");
+  assert.ok(Math.abs(hi - (val(out, "z_mean") - val(out, "z_min")) / (val(out, "z_max") - val(out, "z_min"))) < 1e-9);
+});
+
 test("watershed grows the window until the basin no longer touches its edge", { skip }, async () => {
   const { d, g } = valley();
   const out = await run("watershed", writeCase(d, wsCase(g, { window: { initial_km: 1, max_km: 8 } })));
