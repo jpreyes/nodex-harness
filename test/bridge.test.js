@@ -209,3 +209,94 @@ test("strips: with n by station each strip carries its conveyance; uniform n is 
   assert.ok(near(w.reduce((a, x) => a + x.q * x.B, 0), 300, 1e-9));
   assert.ok(w[0].q < u[0].q && w[5].q > u[5].q, "rough banks carry less, the channel more");
 });
+
+test("bridge op: friction slope between sections — average conveyance by default (HEC-RAS), arithmetic on request", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5), Q: { design: 180 }, downstream: { wse_m: 102.6 } }; // tailwater above normal depth: M1 curve
+  const conv = await run("bridge", writeCase(d, caseOf(base), "k.hidro.json"));
+  const arit = await run("bridge", writeCase(d, caseOf({ ...base, frictionSlope: "arithmetic" }), "a.hidro.json"));
+  assert.equal(conv.ok, true, JSON.stringify(conv.error));
+  assert.equal(conv.result.bridge.frictionSlope, "conveyance");
+  assert.equal(arit.result.bridge.frictionSlope, "arithmetic");
+  assert.ok(conv.result.values[0].assumptions.some((a) => /conducción media/.test(a)));
+  // arithmetic mean of (Q/K)² ≥ (2Q/(K1+K2))²: more friction loss, higher water upstream
+  assert.ok(arit.result.cases[0].profile[0].wse > conv.result.cases[0].profile[0].wse);
+  const bad = await run("bridge", writeCase(d, caseOf({ ...base, frictionSlope: "media" }), "b.hidro.json"));
+  assert.equal(bad.ok, false);
+  assert.match(JSON.stringify(bad.error), /frictionSlope/);
+});
+
+test("bridge op: hecrasCheck contrasts the levels with HEC-RAS; without it the flag says what is missing", async () => {
+  const d = tmp();
+  const base = { ...valley(104.5), Q: { design: 180, verification: 240 } };
+  const a = await run("bridge", writeCase(d, caseOf(base), "a.hidro.json"));
+  assert.ok(a.result.flags.some((f) => f.code === "no_hecras_check" && /no está contrastado/.test(f.message)));
+  const [wd, wv] = a.result.cases.map((c) => c.wse);
+  const up = a.result.cases[0].profile[1].wse;
+  base.sections[1].name = "RS 300";
+  // within tolerance at the bridge and at a named section, both cases (by kind and by T)
+  const ok = await run("bridge", writeCase(d, caseOf({ ...base, hecrasCheck: { source: "modelo sintético, plan 01", wse_m: { design: wd + 0.04, 150: wv - 0.02 }, sections: [{ name: "RS 300", wse_m: { design: up - 0.03 } }], Q_m3s: { design: 180 } } }), "ok.hidro.json"));
+  assert.equal(ok.ok, true, JSON.stringify(ok.error));
+  const codes = ok.result.flags.map((f) => f.code);
+  assert.ok(!codes.includes("no_hecras_check") && !codes.includes("hecras_mismatch") && !codes.includes("hecras_flow_differs"), codes.join());
+  const v = Object.fromEntries(ok.result.values.map((x) => [x.id, x]));
+  assert.ok(near(v.wse_hecras_diff_design.value, -0.04, 1e-9) && near(v.wse_hecras_diff_verification.value, 0.02, 1e-9));
+  assert.ok(near(v.wse_hecras_maxdiff_design.value, 0.04, 1e-9) && v.wse_hecras_design.value === wd + 0.04);
+  assert.match(v.wse_hecras_diff_design.source, /modelo sintético, plan 01/);
+  assert.equal(ok.result.cases[0].hecras.points.length, 2);
+  assert.equal(ok.result.compliant, a.result.compliant, "the contrast is not a normative check");
+  // beyond tolerance, another flow, an unknown section, a case without HEC-RAS level
+  const bad = await run("bridge", writeCase(d, caseOf({ ...base, hecrasCheck: { source: "x", wse_m: wd - 0.15, sections: [{ name: "RS 999", wse_m: 100 }], Q_m3s: 175 } }), "bad.hidro.json"));
+  const bc = bad.result.flags.map((f) => f.code);
+  for (const c of ["hecras_mismatch", "hecras_flow_differs", "hecras_sections_unmatched", "hecras_check_partial"]) assert.ok(bc.includes(c), `${c} in ${bc}`);
+  assert.ok(!bc.includes("no_hecras_check"));
+  // geometry imported from HEC-RAS but not contrasted: the flag says so
+  const imp = await run("bridge", writeCase(d, caseOf({ ...base, hecrasModel: { geometry: "modelo.g01", rs: "190" } }), "imp.hidro.json"));
+  assert.ok(imp.result.flags.some((f) => f.code === "no_hecras_check" && /geometría viene del modelo HEC-RAS \(modelo\.g01, RS 190\)/.test(f.message)));
+  const inv = await run("bridge", writeCase(d, caseOf({ ...base, hecrasCheck: { wse_m: "x" } }), "inv.hidro.json"));
+  assert.equal(inv.ok, false);
+  assert.match(JSON.stringify(inv.error), /hecrasCheck\.source/);
+});
+
+test("bridge op: HEC-18 contrast from the same hydraulics — approach strip at the pier, contraction by zone, MC values untouched", async () => {
+  const { pierScourHec18, contractionScour } = await import("../engine/src/hydraulics/hec18.js");
+  const d = tmp();
+  const banks = (s) => ({ ...s, banks: [30, 60] });
+  const base = { ...valley(104.5), n: { left: 0.06, channel: 0.035, right: 0.06 }, Q: { design: 180 } };
+  base.sections = base.sections.map(banks);
+  base.abutments = [{ side: "left", length_m: 8, type: "talud_1.5_1" }, { side: "right", length_m: 15, type: "pared_vertical" }];
+  const out = await run("bridge", writeCase(d, caseOf(base)));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const c = out.result.cases[0], h = c.hec18;
+  assert.deepEqual(h.approach, { name: null, station: 100, given: false });
+  // the pier's y1, V1 are those of the approach section strip at its station; eq. 7.1 by hand on them
+  const p = h.piers[0], r = pierScourHec18({ a: 1.2, L: 6, y1: p.y1, V1: p.V1, shape: "rectangular_redondeado", D50_mm: 25, D84_mm: 80 });
+  assert.ok(near(p.local, r.ys, 1e-12) && p.zone === "channel");
+  assert.ok(near(p.local, 2 * 1 * 1 * 1.1 * (1.2 / p.y1) ** 0.65 * (p.V1 / Math.sqrt(9.81 * p.y1)) ** 0.43 * p.y1, 1e-9) || /7\.34|limitada/.test(p.method));
+  assert.equal(p.mcLocal, c.piers[0].local, "the MC value is reported beside it");
+  // channel contraction with the approach channel and the bridge channel of the profile
+  const k = h.contraction.channel, again = contractionScour({ y1: k.y1, V1: k.V1, Q1: k.Q1, W1: k.W1, Q2: k.Q2, W2: k.W2, y0: k.y0, S1: k.S1, D50_mm: 25 });
+  assert.ok(near(k.value, again.value, 1e-12) && near(k.W2, 30 - 1.2, 0.05), "W2 = channel top width less the pier");
+  assert.ok(h.contraction.left && h.contraction.right, "overbanks with flow at the bridge get their own contraction scour");
+  const a = Object.fromEntries(h.abutments.map((x) => [x.side, x]));
+  assert.equal(a.left.local.method, "Froehlich");
+  assert.equal(a.left.K1, 0.55);
+  assert.equal(a.right.nchrpType, "wingwall");
+  assert.ok(a.left.nchrp && ["a", "b"].includes(a.left.nchrp.condition));
+  const v = Object.fromEntries(out.result.values.map((x) => [x.id, x]));
+  for (const id of ["scour_hec18_contraction_design", "scour_hec18_pier1_design", "scour_hec18_abutment_left_design", "scour_hec18_abutment_right_nchrp_design"]) {
+    assert.ok(v[id], id);
+    assert.match(v[id].method, /contraste, no valor de diseño \(rige MC-V3 3\.707\.4\)/);
+    assert.match(v[id].source, /HEC-18/);
+  }
+  assert.equal(v.scour_pier1_local_design.value, c.piers[0].local, "MC values unchanged");
+  // approachSection: the HEC-RAS approach section (section 4) for the contraction and the abutments; the piers keep the section just upstream
+  const far = await run("bridge", writeCase(d, caseOf({ ...base, approachSection: 0 }), "far.hidro.json"));
+  assert.deepEqual(far.result.cases[0].hec18.approach, { name: null, station: 0, given: true });
+  assert.ok(near(far.result.cases[0].hec18.piers[0].y1, p.y1, 1e-12), "pier depth from the section just upstream either way");
+  const down = await run("bridge", writeCase(d, caseOf({ ...base, approachSection: 300 }), "down.hidro.json"));
+  assert.equal(down.ok, false);
+  assert.match(JSON.stringify(down.error), /approachSection/);
+  const coh = await run("bridge", writeCase(d, caseOf({ ...base, bed: { cohesive: true, gammaS: 1.6 } }), "coh.hidro.json"));
+  assert.ok(coh.result.flags.some((f) => f.code === "hec18_not_cohesive") && !coh.result.cases[0].hec18);
+});

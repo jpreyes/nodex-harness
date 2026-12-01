@@ -2,7 +2,7 @@
 // including values that run into each other), parsed and turned into an `inputs.bridge` case.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGeometry, parseFlow, toBridgeCase } from "../engine/src/import/hecras.js";
+import { parseGeometry, parseFlow, toBridgeCase, hecrasCase, parseSdf, hecrasCheckFromSdf } from "../engine/src/import/hecras.js";
 import { run } from "../engine/src/index.js";
 import { tmp, writeCase } from "./helpers.js";
 import { spawnSync } from "node:child_process";
@@ -122,6 +122,7 @@ test("toBridgeCase: stations from channel lengths, the chosen bridge checked and
   assert.deepEqual(w.piers, [{ s: 150, width_m: 1.5, length_m: 10 }]);
   assert.equal(w.deck[2].low, 106);
   assert.deepEqual([w.Q, w.downstream, w.Cc, w.Ce], [{ design: 250 }, { slope: 0.002 }, 0.1, 0.3]);
+  assert.equal(w.approachSection, "RS 300", "HEC-RAS section 4: the cross section before the bounding one (RS 200)");
   assert.ok(notes.some((x) => /RS 180: overbank reach lengths/.test(x)));
   assert.ok(notes.some((x) => /permanent ineffective/.test(x)));
   const t200 = toBridgeCase(g, f, { profile: "T=200", bridge: 140 });
@@ -213,4 +214,74 @@ test("CLI import hecras: a missing file or a bridge that is not in the model exi
   assert.match(JSON.parse(b.stdout).errors[0].message, /no bridge at RS 155/);
   assert.equal(existsSync(out), false);
   assert.equal(nxh("import", "hecras").status, 2, "usage");
+});
+
+// ------------------------------------------------------------------ HEC-RAS results: RAS GIS export (*.RASexport.sdf)
+
+/** A RAS GIS export of the synthetic model, as HEC-RAS 5 writes it (cross sections only, one level per profile). */
+const sdfXs = (rs, levels) => `
+  CROSS-SECTION:
+    STREAM ID:Rio
+    REACH ID:Tramo
+    STATION:${rs}
+    NODE NAME:
+    CUT LINE:
+      0.0 , 0.0
+      10.0 , 10.0
+    WATER ELEVATION:${levels.join(",")}
+    WATER SURFACE EXTENTS:
+      1.0,   2.0,   3.0,   4.0
+  END:
+`;
+const SDF = `# RAS export file created on lu. 01ene2024 10:00
+# by HEC-RAS Version 5.0.3
+
+BEGIN HEADER:
+  UNITS: METRIC
+  NUMBER OF PROFILES:  2
+  PROFILE NAMES:
+    T=100
+    T=200
+  NUMBER OF REACHES:  1
+  NUMBER OF CROSS-SECTIONS:  4
+END HEADER:
+
+BEGIN CROSS-SECTIONS:
+${sdfXs("300", [104.1, 104.6])}${sdfXs("200", [103.9, 104.4])}${sdfXs("180", [103.7, 104.2])}${sdfXs("100", [103.3, 103.8])}
+END CROSS-SECTIONS:
+`;
+
+test("parseSdf / hecrasCheckFromSdf: HEC-RAS levels by section and profile, mapped to the cases", () => {
+  const s = parseSdf(SDF);
+  assert.equal(s.version, "5.0.3");
+  assert.deepEqual(s.profiles, ["T=100", "T=200"]);
+  assert.deepEqual(s.sections.map((x) => [x.river, x.reach, x.rs, x.wse]), [["Rio", "Tramo", "300", [104.1, 104.6]], ["Rio", "Tramo", "200", [103.9, 104.4]], ["Rio", "Tramo", "180", [103.7, 104.2]], ["Rio", "Tramo", "100", [103.3, 103.8]]]);
+  const h = hecrasCheckFromSdf(SDF, { profiles: { design: "T=100", verification: "T=200" }, file: "sint.RASexport.sdf" });
+  assert.deepEqual(h.check.sections[0], { name: "RS 300", wse_m: { design: 104.1, verification: 104.6 } });
+  assert.match(h.check.source, /sint\.RASexport\.sdf \(HEC-RAS 5\.0\.3\), perfiles diseño T=100, verificación T=200, 4 secciones/);
+  const miss = hecrasCheckFromSdf(SDF, { profiles: { design: "T=500" } });
+  assert.equal(miss.check, null);
+  assert.ok(miss.notes.some((n) => /T=500/.test(n)));
+});
+
+test("hecrasCase with results: hecrasModel and hecrasCheck filled; the bridge op contrasts every section", async () => {
+  const r = hecrasCase(GEOM, FLOW, { results: SDF, resultsFile: "sint.RASexport.sdf", source: { geometry: "sint.g01", flow: "sint.f01" } });
+  const w = r.caseData.inputs.bridge;
+  assert.deepEqual(w.hecrasModel, { geometry: "sint.g01", flow: "sint.f01", profile: "T=100", river: "Rio", reach: "Tramo", rs: "190" });
+  assert.deepEqual(w.hecrasCheck.sections.map((x) => [x.name, x.wse_m.design]), [["RS 300", 104.1], ["RS 200", 103.9], ["RS 180", 103.7], ["RS 100", 103.3]]);
+  const d = tmp();
+  const c = { ...r.caseData, structure: { type: "bridge", roadCategory: "collector" } };
+  c.inputs.bridge.bed = { D50_mm: 20 };
+  const out = await run("bridge", writeCase(d, c));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const h = out.result.cases[0].hecras;
+  assert.equal(h.points.length, 4);
+  assert.equal(h.ref.name, "RS 200", "without a level at the bridge the reference is the nearest section upstream");
+  assert.ok(!out.result.flags.some((f) => f.code === "no_hecras_check"));
+  // the same import without results: the flag says the geometry is HEC-RAS's but the levels were not contrasted
+  const bare = hecrasCase(GEOM, FLOW, { source: { geometry: "sint.g01" } }).caseData;
+  bare.structure.roadCategory = "collector";
+  bare.inputs.bridge.bed = { D50_mm: 20 };
+  const o2 = await run("bridge", writeCase(d, bare, "b.hidro.json"));
+  assert.ok(o2.result.flags.some((f) => f.code === "no_hecras_check" && /sint\.g01, RS 190/.test(f.message)), JSON.stringify(o2.result.flags));
 });

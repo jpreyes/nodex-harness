@@ -234,7 +234,7 @@ export function toBridgeCase(geom, flow, opts = {}) {
 
   // stations from the main-channel lengths (HEC-RAS: length from each section to the next one downstream)
   const sections = [], map = [];
-  let st = 0, lastXs = null, mainDeck = [], mainPiers = [];
+  let st = 0, lastXs = null, mainDeck = [], mainPiers = [], approach = null;
   const exp = new Map(), cntr = new Map();
   for (const n of nodes) {
     if (n.type === "xs") {
@@ -269,7 +269,12 @@ export function toBridgeCase(geom, flow, opts = {}) {
       if (up.n != null) sec.n = up.n;
       const deck = d.up.filter((p) => p.s != null).map((p) => ({ s: p.s, low: p.low, high: p.high }));
       const piers = (n.piers ?? []).map((p) => pierOf(p, d.width));
-      if (n === main) { sec.bridge = true; mainDeck = deck; mainPiers = piers; }
+      if (n === main) {
+        sec.bridge = true; mainDeck = deck; mainPiers = piers;
+        // HEC-RAS bridge layout: the cross section just upstream is the bounding one (section 3); the one before it is the approach (section 4)
+        const ups = map.filter((m) => m.kind === "xs");
+        if (ups.length >= 2) approach = `RS ${ups[ups.length - 2].rs}`;
+      }
       else sec.otherBridge = { deck, ...(piers.length ? { piers } : {}), deckLength_m: deckLength(deck, up.pts) };
       if ((n.deck?.dn ?? []).some((p, k) => d.up[k] && (p.s !== d.up[k].s || p.low !== d.up[k].low))) notes.push(`RS ${n.rs}: the downstream deck face differs from the upstream one; the upstream face is used`);
       if ((n.piers ?? []).some((p) => p.up.s !== p.dn.s)) notes.push(`RS ${n.rs}: piers are skewed between faces; the upstream station is used`);
@@ -289,6 +294,7 @@ export function toBridgeCase(geom, flow, opts = {}) {
     deckLength_m: deckLength(deck, b.pts),
     ...(piers.length ? { piers } : {}),
     ...(exp.size ? { Ce: mode(exp), Cc: mode(cntr) } : {}),
+    ...(approach ? { approachSection: approach } : {}),
   };
 
   let profile = null;
@@ -310,12 +316,73 @@ export function toBridgeCase(geom, flow, opts = {}) {
 }
 
 /**
+ * Parse the water surface elevations of a RAS GIS export (`*.RASexport.sdf`, "File > Export GIS Data"):
+ * header profile names and, per cross section, STREAM ID, REACH ID, STATION (the RS) and WATER ELEVATION
+ * (one value per profile, comma separated). Bridges are not in the export, only cross sections.
+ * @param {string} text
+ * @returns {{ version: string|null, profiles: string[], sections: { river: string, reach: string, rs: string, wse: (number|null)[] }[] }}
+ */
+export function parseSdf(text) {
+  const lines = text.split(/\r?\n/);
+  const out = { version: null, profiles: [], sections: [] };
+  let cur = null, inXs = false;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const ver = t.match(/^#.*HEC-RAS Version\s+(\S+)/i);
+    if (ver) out.version = ver[1];
+    if (/^PROFILE NAMES:/i.test(t)) {
+      const rest = t.slice(t.indexOf(":") + 1).trim();
+      if (rest) out.profiles.push(...csv(rest).filter(Boolean));
+      else for (let j = i + 1; j < lines.length && !/:/.test(lines[j]); j++) if (lines[j].trim()) out.profiles.push(lines[j].trim());
+    } else if (/^BEGIN CROSS-SECTIONS:/i.test(t)) inXs = true;
+    else if (/^END CROSS-SECTIONS:/i.test(t)) inXs = false;
+    else if (inXs && /^CROSS-SECTION:$/i.test(t)) cur = { river: "", reach: "", rs: "", wse: [] };
+    else if (cur && /^STREAM ID:/i.test(t)) cur.river = t.slice(t.indexOf(":") + 1).trim();
+    else if (cur && /^REACH ID:/i.test(t)) cur.reach = t.slice(t.indexOf(":") + 1).trim();
+    else if (cur && /^STATION:/i.test(t)) cur.rs = rsKey(t.slice(t.indexOf(":") + 1));
+    else if (cur && /^WATER ELEVATION:/i.test(t)) cur.wse = csv(t.slice(t.indexOf(":") + 1)).map((x) => numOr(x));
+    else if (cur && /^END:$/i.test(t)) { out.sections.push(cur); cur = null; }
+  }
+  return out;
+}
+
+/**
+ * `inputs.bridge.hecrasCheck` from a RAS GIS export: the HEC-RAS level at every cross section of the
+ * reach, by section name ("RS <station>", as the import names them), for the profiles mapped to the
+ * cases (`profiles: { design: "T=100", verification: "T=150" }`; default the first profile as design).
+ * The export has no bridge rows: the level at the bridge itself (HEC-RAS "BR U") is given by hand.
+ * @param {string} text @param {{ profiles?: Record<string, string>, river?: string, reach?: string, file?: string }} [opts]
+ */
+export function hecrasCheckFromSdf(text, opts = {}) {
+  const sdf = parseSdf(text), notes = [];
+  const want = opts.profiles ?? (sdf.profiles[0] ? { design: sdf.profiles[0] } : {});
+  const idx = Object.fromEntries(Object.entries(want).map(([k, p]) => [k, sdf.profiles.indexOf(String(p))]));
+  for (const [k, i] of Object.entries(idx)) if (i < 0) notes.push(`resultados HEC-RAS: el perfil "${want[k]}" (${k}) no está en el archivo (${sdf.profiles.join(", ")})`);
+  const same = (a, b) => a == null || a === "" || b == null || a.trim() === String(b).trim();
+  const secs = sdf.sections.filter((s) => same(opts.river, s.river) && same(opts.reach, s.reach));
+  const sections = secs.map((s) => {
+    const lv = Object.fromEntries(Object.entries(idx).filter(([, i]) => i >= 0 && Number.isFinite(s.wse[i])).map(([k, i]) => [k, s.wse[i]]));
+    return Object.keys(lv).length ? { name: `RS ${s.rs}`, wse_m: lv } : null;
+  }).filter(Boolean);
+  if (!sections.length) { notes.push("resultados HEC-RAS: el archivo no trae niveles para el tramo y los perfiles pedidos"); return { check: null, notes, sdf }; }
+  const prof = Object.entries(want).filter(([k]) => idx[k] >= 0).map(([k, p]) => `${k === "design" ? "diseño" : k === "verification" ? "verificación" : k} ${p}`).join(", ");
+  return {
+    check: { source: `${opts.file ?? "exportación GIS de HEC-RAS"}${sdf.version ? ` (HEC-RAS ${sdf.version})` : ""}, perfiles ${prof}, ${sections.length} secciones`, sections },
+    notes, sdf,
+  };
+}
+
+/**
  * A bridge case from a HEC-RAS model (what `nxh import hecras` writes): `inputs.bridge` from the
  * geometry and, if given, the steady flow. With `base` (an existing case), only `inputs.bridge` is
  * replaced and everything else is kept. What the import cannot fill (pier shape, abutments, bed
  * material, road category) is listed in `todo`; what the model has and we cannot represent, in `notes`.
  * @param {string} geomText @param {string|null} flowText
- * @param {{ river?: string, reach?: string, profile?: string|number, bridge?: string|number, base?: any, caseTag?: string, source?: { geometry: string, flow?: string|null } }} [opts]
+ * `inputs.bridge.hecrasModel` records the model the geometry came from. With `results` (the text of a RAS
+ * GIS export of the same model), `inputs.bridge.hecrasCheck` gets HEC-RAS's levels at the reach sections
+ * (`resultsProfiles` maps cases to profiles; default the imported profile as the design case).
+ * @param {{ river?: string, reach?: string, profile?: string|number, bridge?: string|number, base?: any, caseTag?: string, source?: { geometry: string, flow?: string|null },
+ *   results?: string, resultsFile?: string, resultsProfiles?: Record<string, string> }} [opts]
  */
 export function hecrasCase(geomText, flowText, opts = {}) {
   const geom = parseGeometry(geomText);
@@ -334,6 +401,16 @@ export function hecrasCase(geomText, flowText, opts = {}) {
     structure: { type: "bridge" },
     inputs: {},
   };
+  // provenance of the geometry: the bridge op says "geometry from HEC-RAS" when its levels are not contrasted
+  const rs = map.find((m) => m.kind === "bridge")?.rs ?? null;
+  bridge.hecrasModel = { ...(opts.source?.geometry ? { geometry: opts.source.geometry } : {}), ...(opts.source?.flow ? { flow: opts.source.flow } : {}),
+    ...(profile ? { profile } : {}), river: reach?.river ?? null, reach: reach?.reach ?? null, rs };
+  // HEC-RAS levels of the same model (RAS GIS export, *.RASexport.sdf) → hecrasCheck at the reach sections
+  if (opts.results) {
+    const hc = hecrasCheckFromSdf(opts.results, { profiles: opts.resultsProfiles ?? (profile ? { design: profile } : undefined), river: reach?.river, reach: reach?.reach, file: opts.resultsFile });
+    if (hc.check) bridge.hecrasCheck = hc.check;
+    notes.push(...hc.notes);
+  }
   c.inputs = { ...(c.inputs ?? {}), bridge };
   const todo = [];
   if (!c.structure?.roadCategory) todo.push("structure.roadCategory (primary/collector): fija el T de diseño y verificación del puente (Tabla 3.702.2.B)");

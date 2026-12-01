@@ -215,3 +215,24 @@ test("report: a basin imported as a polygon (boundary mode) is described as such
   assert.ok(xml.includes("96,00 km²") && xml.includes("IoU 0,65"), "the DEM catchment as contrast");
   assert.ok(xml.includes("Períodos de retorno: 100 y 150 años"));
 });
+
+test("report: the bridge chapter shows the HEC-RAS level contrast and the HEC-18 scour contrast (MC governs)", async () => {
+  const { d, p, c } = await bridgeChain();
+  const first = await run("bridge", p);
+  const wse = first.result.cases[0].wse;
+  c.inputs.bridge.hecrasCheck = { source: "modelo HEC-RAS sintético, plan 01, perfil T=100", wse_m: { design: wse - 0.03 } };
+  writeCase(d, c);
+  const br = await run("bridge", p);
+  assert.equal(br.ok, true, JSON.stringify(br.error));
+  c.adopted.bridge = { runId: br.runId, justification: "contrastado con HEC-RAS" };
+  writeCase(d, c);
+  const out = await run("report", p);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const xml = docOf(out)["word/document.xml"].toString("utf8");
+  for (const s of ["Contraste con HEC-RAS", "modelo HEC-RAS sintético, plan 01, perfil T=100", "Niveles de agua contra HEC-RAS", ">0,03<",
+    "Contraste con HEC-18 (FHWA)", "no como valor de diseño", "Pilas: MC-V3 contra HEC-18", "Estribos: MC-V3 contra HEC-18", "conducción media"]) assert.ok(xml.includes(s), `document has ${s}`);
+  // a bridge run without the contrast says so in the chapter
+  const { p: p2 } = await bridgeChain();
+  const x2 = docOf(await run("report", p2))["word/document.xml"].toString("utf8");
+  assert.ok(x2.includes("Contraste con HEC-RAS: no hay"));
+});

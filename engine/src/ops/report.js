@@ -325,7 +325,10 @@ function chapterBridge(d, r) {
       { caption: "Secciones transversales del tramo (estación creciente hacia aguas abajo)", source: `Corrida ${r.adopted.runId}.`, small: true });
   }
   d.h(2, "Eje hidráulico y revancha");
-  d.p("Eje hidráulico 1D en flujo permanente por paso estándar, con pérdidas por fricción, contracción y expansión (koi-flow remanso.js); las pilas se descuentan del área de la sección del puente. Si el agua alcanza el bajo viga, el nivel aguas arriba sale de la rutina de presión y vertedero (puente_presion.js). Revancha exigida: 1,0 m con el caudal de diseño y 0,30 m con el de verificación (Tabla 3.702.2.B, notas 3 y 4).");
+  const SF = { conveyance: "conducción media, Sf = ((Q1+Q2)/(K1+K2))², como HEC-RAS por defecto", arithmetic: "media aritmética de Sf", geometric: "media geométrica de Sf", harmonic: "media armónica de Sf" };
+  // runs from before the frictionSlope input averaged Sf arithmetically
+  d.p(`Eje hidráulico 1D en flujo permanente por paso estándar, con pérdidas por fricción (pendiente de fricción entre secciones por ${SF[b.frictionSlope ?? "arithmetic"] ?? b.frictionSlope}), contracción y expansión (koi-flow remanso.js); ` +
+    "las pilas se descuentan del área de la sección del puente. Si el agua alcanza el bajo viga, el nivel aguas arriba sale de la rutina de presión y vertedero (puente_presion.js). Revancha exigida: 1,0 m con el caudal de diseño y 0,30 m con el de verificación (Tabla 3.702.2.B, notas 3 y 4).");
   const ks = res.cases ?? [];
   d.table([{ head: "Caso", w: 1.8 }, { head: "T", w: 0.7, align: "right" }, { head: "Q m³/s", w: 1.2, align: "right" }, { head: "Nivel m", w: 1.3, align: "right" }, { head: "Revancha m", w: 1.3, align: "right" }, { head: "V m/s", w: 1, align: "right" }, { head: "Froude", w: 1, align: "right" }, { head: "α", w: 0.8, align: "right" }, { head: "Régimen", w: 2 }],
     ks.map((k) => [k.kind === "design" ? "Diseño" : "Verificación", String(k.T), fmt(k.Q, "m3/s"), fmt(k.wse, "m"), fmt(k.freeboard, "m"), fmt(k.velocity, "m/s"), fmt(k.froude, "-", 2), fmt(k.alpha ?? 1, "-", 2), k.regime === "libre" ? "superficie libre" : k.regime]),
@@ -342,6 +345,7 @@ function chapterBridge(d, r) {
       prof.map((p, i) => [fmt(p.station, "m", 1), p.name ?? "", ...ks.flatMap((k) => [fmt(k.profile[i]?.wse, "m"), fmt(k.profile[i]?.V, "m/s")])]),
       { caption: "Eje hidráulico en el tramo", source: `Corrida ${r.adopted.runId}.`, small: true });
   }
+  bridgeHecras(d, r, ks);
 
   d.h(2, "Socavación");
   d.p("Socavación con el mismo período de retorno que el diseño y la verificación (Tabla 3.702.2.B, nota 1), en aguas claras con transporte incipiente (3.707.401). La general se calcula por franjas de la sección del puente con Lischtvan-Lebediev y con Neill (3.707.405); el MC advierte que Neill da valores mayores y que pueden usarse valores intermedios. La local en pilas sigue 3.707.402 y en estribos 3.707.403.");
@@ -354,8 +358,54 @@ function chapterBridge(d, r) {
   const abRows = ks.flatMap((k) => (k.abutments ?? []).map((a) => [k.kind === "design" ? "Diseño" : "Verificación", a.side === "left" ? "izquierdo" : "derecho", fmt(a.length_m, "m", 1), fmt(a.h, "m"), fmt(a.melville, "m"), fmt(a.luch, "m"), a.chosen === "Melville" ? "Melville" : "mayor", fmt(a.value, "m")]));
   if (abRows.length) d.table([{ head: "Caso", w: 1.6 }, { head: "Estribo", w: 1.2 }, { head: "L m", w: 0.9, align: "right" }, { head: "h m", w: 0.9, align: "right" }, { head: "Melville m", w: 1.2, align: "right" }, { head: "Liu m", w: 1, align: "right" }, { head: "Se toma", w: 1.1 }, { head: "Local m", w: 1, align: "right" }],
     abRows, { caption: "Socavación local en estribos", source: `${MC_EDITION}, ecs. 3.707.403(1).1 y 3.707.403(2).3. Corrida ${r.adopted.runId}.`, small: true });
-  d.p("La cota de socavación de diseño, y con ella la de fundación, la adopta el ingeniero a partir de estos valores.");
+  bridgeHec18(d, r, ks);
+  d.p("La cota de socavación de diseño, y con ella la de fundación, la adopta el ingeniero a partir de los valores del MC-V3.");
   toVerify(d, r);
+}
+
+const caseName = (k) => (k.kind === "design" ? "Diseño" : "Verificación");
+
+/** Bridge chapter: our levels against the HEC-RAS levels given for the same flows (inputs.bridge.hecrasCheck). */
+function bridgeHecras(d, r, ks) {
+  const hc = ks.filter((k) => k.hecras?.points?.length);
+  if (!hc.length) {
+    const f = (r.result.flags ?? []).find((x) => x.code === "no_hecras_check");
+    if (f) d.p(`Contraste con HEC-RAS: no hay. ${f.message.charAt(0).toUpperCase()}${f.message.slice(1)}.`);
+    return;
+  }
+  const h0 = hc[0].hecras;
+  d.p(`Contraste con HEC-RAS: los niveles de este eje se comparan con los de un modelo HEC-RAS del mismo tramo para los mismos caudales (${h0.source}). ` +
+    `Diferencia = nivel de este eje − nivel de HEC-RAS; tolerancia ${fmt(h0.tolerance, "m", 2)} m. ${hc.every((k) => k.hecras.ok) ? "Todos los puntos quedan dentro de la tolerancia." : "Hay puntos fuera de la tolerancia (ver «Puntos a verificar»)."}`);
+  const rows = hc.flatMap((k) => {
+    const pts = k.hecras.points.length > 12 ? [...new Set([k.hecras.ref, k.hecras.worst])] : k.hecras.points;
+    return pts.map((p) => [caseName(k), p.where.replace(/^en /, ""), fmt(p.ours, "m"), fmt(p.hecras, "m"), fmt(p.diff, "m"), Math.abs(p.diff) <= k.hecras.tolerance + 1e-9 ? "sí" : "no"]);
+  });
+  d.table([{ head: "Caso", w: 1.4 }, { head: "Punto", w: 2.6 }, { head: "Este eje m", w: 1.3, align: "right" }, { head: "HEC-RAS m", w: 1.3, align: "right" }, { head: "Diferencia m", w: 1.3, align: "right" }, { head: "Dentro de tolerancia", w: 1.4 }],
+    rows, { caption: "Niveles de agua contra HEC-RAS", source: `${h0.source}. Corrida ${r.adopted.runId}.`, small: true });
+  for (const k of hc.filter((x) => x.hecras.points.length > 12))
+    d.p(`${caseName(k)}: ${k.hecras.points.length} puntos comparados; máxima diferencia absoluta ${fmt(k.hecras.maxAbs, "m")} m (${k.hecras.worst.where}). La tabla muestra el punto de referencia y el de mayor diferencia; el detalle está en la corrida.`);
+}
+
+/** Bridge chapter: FHWA HEC-18 scour with the same hydraulics, as a contrast to the MC-V3 values (which govern). */
+function bridgeHec18(d, r, ks) {
+  const hk = ks.filter((k) => k.hec18);
+  if (!hk.length) return;
+  d.h(3, "Contraste con HEC-18 (FHWA)");
+  d.p("Como contraste, y no como valor de diseño (en Chile rige el MC-V3 3.707.4), la socavación se calcula también con FHWA HEC-18, 5.ª ed. (2012), con la misma hidráulica: " +
+    "contracción de Laursen en lecho vivo o agua clara según la velocidad crítica del D50 en la sección de aproximación (ecs. 6.1–6.5), pilas con la ecuación HEC-18/CSU (ec. 7.1, con K1, K2, K3 y el factor de pila ancha cuando aplica; en agua clara con lecho grueso, la ec. 7.34) " +
+    "y estribos con Froehlich (ec. 8.1) o HIRE (ec. 8.2, L/ya > 25), más el método NCHRP 24-20 (ecs. 8.3–8.6), que ya incluye la contracción. La sección de aproximación es la inmediatamente aguas arriba del puente.");
+  const ZN = { channel: "cauce", left: "planicie izquierda", right: "planicie derecha" };
+  const cRows = hk.flatMap((k) => Object.entries(k.hec18.contraction).map(([z, c]) => [caseName(k), ZN[z], c.regime === "live" ? "lecho vivo" : "agua clara", fmt(c.V1, "m/s"), fmt(c.Vc, "m/s"), fmt(c.value, "m"),
+    z === "channel" ? `${fmt(k.generalMaxLL, "m")} / ${k.generalMaxNeill != null ? fmt(k.generalMaxNeill, "m") : "—"}` : "—"]));
+  if (cRows.length) d.table([{ head: "Caso", w: 1.4 }, { head: "Zona", w: 1.6 }, { head: "Régimen", w: 1.2 }, { head: "V m/s", w: 0.9, align: "right" }, { head: "Vc m/s", w: 0.9, align: "right" }, { head: "HEC-18 contracción m", w: 1.5, align: "right" }, { head: "MC general LL / Neill m", w: 1.8, align: "right" }],
+    cRows, { caption: "Socavación por contracción (HEC-18) y general (MC-V3)", source: `FHWA HEC-18 (2012), ecs. 6.1–6.5; ${MC_EDITION}, 3.707.405. Corrida ${r.adopted.runId}.`, small: true });
+  const pRows = hk.flatMap((k) => k.hec18.piers.map((p) => [caseName(k), String(p.pier), fmt(p.y1, "m"), fmt(p.V1, "m/s"), p.method, fmt(p.mcLocal, "m"), fmt(p.local, "m"), fmt(p.mcTotal, "m"), fmt(p.total, "m")]));
+  if (pRows.length) d.table([{ head: "Caso", w: 1.3 }, { head: "Pila", w: 0.6, align: "right" }, { head: "y1 m", w: 0.8, align: "right" }, { head: "V1 m/s", w: 0.9, align: "right" }, { head: "HEC-18", w: 1.9 }, { head: "MC local m", w: 1, align: "right" }, { head: "HEC-18 local m", w: 1.1, align: "right" }, { head: "MC total m", w: 1, align: "right" }, { head: "HEC-18 total m", w: 1.1, align: "right" }],
+    pRows, { caption: "Pilas: MC-V3 contra HEC-18 (total MC = general LL + local; total HEC-18 = contracción + local)", source: `FHWA HEC-18 (2012), ecs. 7.1–7.4, 7.20–7.21 y 7.34; ${MC_EDITION}, 3.707.402. Corrida ${r.adopted.runId}.`, small: true });
+  const aRows = hk.flatMap((k) => k.hec18.abutments.map((a) => [caseName(k), a.side === "left" ? "izquierdo" : "derecho", fmt(a.mcLocal, "m"), a.local ? `${fmt(a.local.ys, "m")} (${a.local.method})` : "—", fmt(a.total, "m"),
+    a.nchrp ? `${fmt(a.nchrp.ys, "m")} (${a.nchrp.condition}, α ${fmt(a.nchrp.alpha, "-", 2)})` : "—"]));
+  if (aRows.length) d.table([{ head: "Caso", w: 1.3 }, { head: "Estribo", w: 1.1 }, { head: "MC local m", w: 1.1, align: "right" }, { head: "HEC-18 local m", w: 1.8, align: "right" }, { head: "HEC-18 contracción + local m", w: 1.6, align: "right" }, { head: "NCHRP 24-20 total m", w: 1.8, align: "right" }],
+    aRows, { caption: "Estribos: MC-V3 contra HEC-18", source: `FHWA HEC-18 (2012), ecs. 8.1–8.6 y Figuras 8.9–8.12; ${MC_EDITION}, 3.707.403. Corrida ${r.adopted.runId}.`, small: true });
 }
 
 function chapterChecks(d, runs) {
