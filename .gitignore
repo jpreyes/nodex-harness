@@ -1,0 +1,11 @@
+# data and generated results (large or third-party licensed)
+experimentos/**/data/
+experimentos/**/resultados/
+__pycache__/
+*.pyc
+node_modules/
+.venv/
+*.tif
+*.zip
+.env
+.claude/settings.local.json
