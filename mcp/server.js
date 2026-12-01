@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// =============================================================================
+// nxh MCP server — a THIN stdio transport over the engine surface (HIDRO-CONTRACT
+// §1). No logic of its own: every tool maps 1:1 to an engine function, and the
+// CLI stays the complete interface (opennodex's agent will call the CLI, not MCP).
+// JSON-RPC 2.0, one message per line, no dependencies.
+// =============================================================================
+
+import { createInterface } from "node:readline";
+import { resolve, isAbsolute } from "node:path";
+import { capabilities, validate, run, runs, show, query, defaultStore, ENGINE, CONTRACT_VERSION } from "../engine/src/index.js";
+
+const WORKDIR = resolve(process.env.NXH_WORKDIR ?? process.cwd());
+const abs = (p) => (isAbsolute(p) ? p : resolve(WORKDIR, p));
+const storeArg = (a) => (a.store ? abs(a.store) : a.case ? defaultStore(abs(a.case)) : resolve(WORKDIR, ".nxh", "runs"));
+
+const INSTRUCTIONS = `nxh — motor hidráulico de nodex-harness (HIDRO-CONTRACT ${CONTRACT_VERSION}).
+- El caso (*.hidro.json) es la fuente de verdad. Cámbialo con tus herramientas de archivo, como diffs que el ingeniero ve; este servidor nunca lo escribe.
+- Todo número que reportes viene de hydro_run o hydro_query, citando su runId. Nunca de memoria.
+- Las decisiones (T, método, Q de diseño) las propones tú, pero solo el ingeniero las escribe en "adopted", con justificación.
+- Si una corrida falla, informa el error; no inventes el resultado.`;
+
+const storeProps = {
+  case: { type: "string", description: "Case file whose folder holds the run store (<case folder>/.nxh/runs)" },
+  store: { type: "string", description: "Explicit run-store folder (overrides case)" },
+};
+
+const TOOLS = [
+  {
+    name: "hydro_capabilities",
+    description: "List the engine's ops, contract version and pinned externals (koi-flow commit).",
+    inputSchema: { type: "object", properties: {} },
+    call: () => capabilities(),
+  },
+  {
+    name: "hydro_validate_case",
+    description: "Validate a *.hidro.json case against the contract without running anything.",
+    inputSchema: { type: "object", properties: { case: { type: "string" } }, required: ["case"] },
+    call: (a) => validate(abs(a.case)),
+  },
+  {
+    name: "hydro_run",
+    description: "Run one op on a case and record it (runId, manifest with hashes). Returns every value with method, source, inputs and assumptions.",
+    inputSchema: {
+      type: "object",
+      properties: { op: { type: "string", description: "Op name, see hydro_capabilities" }, case: { type: "string" }, store: storeProps.store },
+      required: ["op", "case"],
+    },
+    call: async (a) => {
+      const { exitCode, ...out } = await run(a.op, abs(a.case), { store: a.store ? abs(a.store) : undefined });
+      return out;
+    },
+  },
+  {
+    name: "hydro_list_runs",
+    description: "List recorded runs (newest first) for a case's store or an explicit store.",
+    inputSchema: { type: "object", properties: storeProps },
+    call: (a) => runs(storeArg(a)),
+  },
+  {
+    name: "hydro_show_run",
+    description: "Show one recorded run: manifest, result, and whether its hashes still match the files.",
+    inputSchema: { type: "object", properties: { runId: { type: "string" }, ...storeProps }, required: ["runId"] },
+    call: (a) => show(storeArg(a), a.runId),
+  },
+  {
+    name: "hydro_query",
+    description: "Read ONE cited value (by id) from a recorded run without re-running.",
+    inputSchema: { type: "object", properties: { runId: { type: "string" }, valueId: { type: "string" }, ...storeProps }, required: ["runId", "valueId"] },
+    call: (a) => query(storeArg(a), a.runId, a.valueId),
+  },
+];
+
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const reply = (id, result) => send({ id, result });
+const fail = (id, code, message) => send({ id, error: { code, message } });
+
+async function handle(msg) {
+  const { id, method, params = {} } = msg;
+  const isRequest = id !== undefined && id !== null;
+  switch (method) {
+    case "initialize":
+      return reply(id, {
+        protocolVersion: params.protocolVersion ?? "2025-06-18",
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "nxh", version: ENGINE.version },
+        instructions: INSTRUCTIONS,
+      });
+    case "ping":
+      return reply(id, {});
+    case "tools/list":
+      return reply(id, { tools: TOOLS.map(({ call, ...t }) => t) });
+    case "tools/call": {
+      const tool = TOOLS.find((t) => t.name === params.name);
+      if (!tool) return fail(id, -32602, `unknown tool: ${params.name}`);
+      try {
+        const out = await tool.call(params.arguments ?? {});
+        return reply(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], isError: out?.ok === false });
+      } catch (e) {
+        return reply(id, { content: [{ type: "text", text: `tool failed: ${e?.message ?? e}` }], isError: true });
+      }
+    }
+    default:
+      if (isRequest) return fail(id, -32601, `method not found: ${method}`);
+      return undefined; // notifications (initialized, cancelled, …) need no answer
+  }
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return fail(null, -32700, "parse error"); }
+  handle(msg).catch((e) => fail(msg?.id ?? null, -32603, e?.message ?? String(e)));
+});

@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+// nxh — command runner for the hydraulic engine (HIDRO-CONTRACT §1).
+// With --json the only stdout is one JSON object; diagnostics go to stderr.
+
+import { resolve } from "node:path";
+import { capabilities, validate, run, runs, show, query, defaultStore } from "../engine/src/index.js";
+
+const USAGE = `usage: nxh <command> [--json]
+
+commands:
+  capabilities                       ops, contract version and the pinned externals
+  validate <case.hidro.json>         check a case against the contract; runs nothing
+  run <op> <case.hidro.json> [--store <dir>]
+                                     run one op and record it (manifest + hashes);
+                                     default store: <case folder>/.nxh/runs
+  runs list [--store <dir> | --case <case>]
+  runs show <runId> [--store <dir> | --case <case>]
+  query <runId> <valueId> [--store <dir> | --case <case>]
+                                     read one cited value from a stored run, no re-run`;
+
+/** @param {string[]} argv */
+function parse(argv) {
+  const pos = [], flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--json" || a === "-h" || a === "--help") flags[a.replace(/^-+/, "")] = true;
+    else if (a.startsWith("--")) flags[a.slice(2)] = argv[++i];
+    else pos.push(a);
+  }
+  return { pos, flags };
+}
+
+const fmt = (x) => (typeof x === "number" ? (Math.abs(x) >= 1000 || (x !== 0 && Math.abs(x) < 1e-3) ? x.toExponential(3) : x.toFixed(3)) : String(x));
+
+function human(cmd, out) {
+  if (!out.ok) {
+    if (out.errors) for (const e of out.errors) console.error(`✗ ${e.path ? e.path + ": " : ""}${e.message}`);
+    if (out.error) console.error(`✗ ${out.error.message}`);
+    if (out.runId) console.error(`run ${out.runId} (failed) — ${out.manifestPath}`);
+    return;
+  }
+  switch (cmd) {
+    case "capabilities": {
+      const k = out.externals.koiFlow;
+      console.log(`nxh ${out.engine.version} · contract ${out.contract} ${out.contractVersion} · case ${out.caseTag}`);
+      for (const op of out.ops) console.log(`  ${op.name.padEnd(16)} ${op.summary}`);
+      console.log(`koi-flow: ${k.present ? (k.commit ?? "?").slice(0, 7) : "missing"}${k.matchesPin ? " (pinned)" : ` — pinned ${k.pinned.slice(0, 7)}`}`);
+      break;
+    }
+    case "validate":
+      for (const w of out.warnings) console.log(`⚠ ${w.path}: ${w.message}`);
+      console.log(`✓ ${out.case} — valid`);
+      break;
+    case "run":
+      for (const v of out.result.values) console.log(`  ${v.label.padEnd(36)} ${fmt(v.value).padStart(10)} ${v.unit}`);
+      for (const w of out.result.warnings ?? []) console.log(`⚠ ${w}`);
+      console.log(`run ${out.runId} — ${out.manifestPath}`);
+      break;
+    case "runs list":
+      if (!out.runs.length) console.log(`no runs in ${out.store}`);
+      for (const r of out.runs) console.log(`${r.runId}  ${r.op.padEnd(16)} ${r.status}`);
+      break;
+    case "runs show":
+      console.log(JSON.stringify(out, null, 2));
+      break;
+    case "query": {
+      const v = out.value;
+      console.log(`${out.runId} · ${v.label}: ${fmt(v.value)} ${v.unit}  [${v.method} — ${v.source}]${out.intact ? "" : "  ⚠ hash mismatch"}`);
+      break;
+    }
+  }
+}
+
+async function main() {
+  const { pos, flags } = parse(process.argv.slice(2));
+  const [cmd, ...rest] = pos;
+  if (!cmd || flags.help || flags.h) { console.log(USAGE); return 0; }
+  const storeOf = () => (flags.store ? resolve(flags.store) : flags.case ? defaultStore(flags.case) : resolve(".nxh", "runs"));
+
+  let key = cmd, out;
+  switch (cmd) {
+    case "capabilities": out = capabilities(); break;
+    case "validate": out = validate(rest[0]); break;
+    case "run":
+      if (rest.length < 2) { console.error(USAGE); return 2; }
+      out = await run(rest[0], rest[1], { store: flags.store ? resolve(flags.store) : undefined });
+      break;
+    case "runs":
+      key = `runs ${rest[0]}`;
+      if (rest[0] === "list") out = runs(storeOf());
+      else if (rest[0] === "show" && rest[1]) out = show(storeOf(), rest[1]);
+      else { console.error(USAGE); return 2; }
+      break;
+    case "query":
+      if (rest.length < 2) { console.error(USAGE); return 2; }
+      out = query(storeOf(), rest[0], rest[1]);
+      break;
+    default:
+      console.error(`unknown command: ${cmd}\n\n${USAGE}`);
+      return 2;
+  }
+
+  const code = out.exitCode ?? (out.ok ? 0 : cmd === "validate" ? 2 : 1);
+  if (flags.json) {
+    const { exitCode, ...body } = out;
+    process.stdout.write(JSON.stringify(body, null, 2) + "\n");
+  } else human(key, out);
+  return code;
+}
+
+main().then((code) => { process.exitCode = code; }, (e) => { console.error(e?.stack ?? e); process.exitCode = 1; });

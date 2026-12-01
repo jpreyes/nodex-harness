@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nxh": {
+      "command": "node",
+      "args": ["mcp/server.js"]
+    }
+  }
+}

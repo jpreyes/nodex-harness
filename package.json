@@ -1,0 +1,15 @@
+{
+  "name": "nodex-harness",
+  "version": "0.1.0",
+  "description": "Civil-engineering harness: hydraulic engine nxh (HIDRO-CONTRACT), CLI and MCP server.",
+  "type": "module",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=20" },
+  "bin": { "nxh": "cli/nxh.js" },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "nxh": "node cli/nxh.js",
+    "mcp": "node mcp/server.js"
+  }
+}

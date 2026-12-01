@@ -27,9 +27,31 @@ Del punto en el mapa a la memoria hidráulica, según el Manual de Carreteras (M
 - Los criterios los decide el código; la norma se cita.
 - Los motores externos no se modifican desde aquí.
 
+## Uso
+
+Requiere Node 20 o superior y git.
+
+```
+git clone --recurse-submodules https://github.com/jpreyes/nodex-harness
+cd nodex-harness
+npm test
+node cli/nxh.js capabilities
+node cli/nxh.js run normal_depth examples/canal-rectangular.hidro.json
+```
+
+- La frontera del motor está en [`engine/contract/HIDRO-CONTRACT.md`](engine/contract/HIDRO-CONTRACT.md): el caso, el manifiesto de corrida y cada op.
+- Cada corrida queda en `<carpeta del caso>/.nxh/runs/<runId>/`, con el caso exacto, el resultado y sus hashes.
+- `nxh query <runId> <valueId>` lee un valor guardado sin volver a correr.
+
+**Desde Claude:** el repo trae `.mcp.json`, así que Claude Code abierto en esta carpeta ve las tools `hydro_*`. En otra carpeta de trabajo:
+
+```json
+{ "mcpServers": { "nxh": { "command": "node", "args": ["<ruta>/nodex-harness/mcp/server.js"] } } }
+```
+
 ## Estado
 
-En arranque (diciembre de 2026).
+Semana 0–1 del harness hidráulico: contrato v0.1.0, almacén de corridas, CLI `nxh`, servidor MCP y koi-flow fijado como submódulo. La op `normal_depth` prueba la cadena completa. Lo que sigue es la cuenca.
 
 ## Licencia
 

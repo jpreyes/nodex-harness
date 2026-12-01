@@ -9,3 +9,4 @@ node_modules/
 *.zip
 .env
 .claude/settings.local.json
+.nxh/

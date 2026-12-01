@@ -1,0 +1,18 @@
+{
+  "contract": "hidro/0.1",
+  "name": "Canal rectangular de prueba",
+  "structure": { "type": "channel" },
+  "inputs": {
+    "normal_depth": {
+      "section": [
+        { "s": 0, "z": 3 },
+        { "s": 0, "z": 0 },
+        { "s": 4, "z": 0 },
+        { "s": 4, "z": 3 }
+      ],
+      "Q": 10,
+      "n": 0.015,
+      "slope": 0.001
+    }
+  }
+}
