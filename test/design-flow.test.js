@@ -162,6 +162,33 @@ test("gauge: mean daily flows without an instantaneous factor are not used (flag
   assert.match(JSON.stringify(b.error), /gauge\.source/);
 });
 
+test("Tc beyond the 24 h of the IDF: the storm methods fall out of scope and a gauge at the site still governs", async () => {
+  // a long, flat lowland basin (Tc of every formula > 24 h) with a gauge at the site: the op used to fail
+  const basin = { A_km2: 1800, L_km: 240, Lg_km: 110, S: 0.0008, H_m: 280, Hm_m: 60, lat: -40.2, slope_mean: 0.03 };
+  const c = { contract: "hidro/0.1", name: "Río de llanura", structure: { type: "bridge", roadCategory: "primary" },
+    inputs: { rainfall: { idfStation: "Osorno", T: [100, 200] }, design_flow: { basin, CN: 75, hydroZone: "III", dga: { zone: "Xp" },
+      gauge: { atSite: true, quantiles: { 100: 900, 200: 1000 }, name: "Estación en el sitio", source: "cuantiles instantáneos publicados" } } } };
+  const d = tmp();
+  const out = await run("design_flow", writeCase(d, c));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.ok(out.result.tc.adopted > 1440, `Tc ${out.result.tc.adopted}`);
+  assert.ok(out.result.flags.some((f) => f.code === "tc_beyond_idf"));
+  assert.equal(out.result.governs.method, "gauge");
+  assert.equal(out.result.values.find((v) => v.id === "q_design_T100").value, 900);
+  const hu = out.result.scope.methods.find((m) => m.id === "hu_linsley");
+  assert.equal(hu.applies, false);
+  assert.match(hu.reasons.join(" "), /24 h de la curva IDF/);
+  // dga.zone only there for the α of the zone (DGA-AC is out of its regions at 40,2° S): no daily-rain note
+  assert.ok(!out.result.methods.some((m) => m.id === "dga_ac"));
+  assert.ok(!out.result.flags.some((f) => f.code === "daily_from_p24"), "no daily-rain method was computed");
+  // without the gauge nothing governs, and the run is still recorded as ok
+  delete c.inputs.design_flow.gauge;
+  const bare = await run("design_flow", writeCase(d, c, "b.hidro.json"));
+  assert.equal(bare.ok, true, JSON.stringify(bare.error));
+  assert.equal(bare.result.governs, null);
+  assert.ok(bare.result.flags.some((f) => f.code === "no_governing_method"));
+});
+
 // ------------------------------------------------------------------ scope of methods and Tc formulas (MC-V3, DGA 1995)
 
 import { tcScope, methodScope } from "../engine/src/mc/scope.js";

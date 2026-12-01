@@ -31,7 +31,7 @@ import { snowLineDga, pluvialFromHypsometry } from "../hydro/snowline.js";
 import { cfAt } from "../mc/idf.js";
 import { importKoi, koiDir } from "../koi.js";
 import { MC_EDITION } from "../mc/tables.js";
-import { tcScope, methodScope } from "../mc/scope.js";
+import { tcScope, methodScope, IDF_MAX_MIN } from "../mc/scope.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const reject = (errs) => { throw Object.assign(new Error(errs.join("; ")), { inputErrors: errs }); };
@@ -354,7 +354,8 @@ export default {
         `${out.length ? `; quedan fuera ${out.map((x) => x.label).join(", ")}` : ""}: adopte una en inputs.design_flow.tc`);
     }
     if (!Number.isFinite(tc)) reject(["tc: no formula of Tabla 3.702.501.A has its inputs (L, S, H, Hm, A, CN)"]);
-    if (tc > 1440) reject([`Tc = ${tc.toFixed(0)} min exceeds 24 h, the range of the IDF`]);
+    // beyond 24 h the IDF has no rain: the methods that read it at Tc fall out of scope (a gauge may still govern)
+    if (tc > IDF_MAX_MIN) flag("tc_beyond_idf", `Tc = ${tc.toFixed(0)} min supera las 24 h de la curva IDF (3.702.4): los métodos que leen la lluvia de duración Tc no se calculan con ese Tc`);
 
     const A = basin.A;
     // --- pluvial basin (DGA §2.1–2.2)
@@ -367,7 +368,7 @@ export default {
       reject(['regulation: { "significant": false, "justification": "…" } — the engineer states that lakes or reservoirs in the basin do not alter the flood wave']);
     const regulated = { flagged: !!basin.flatReach, cleared: w.regulation?.significant === false, note: w.regulation?.justification };
     // the MC rules (3.702.5, 3.702.7) read the basin area; the DGA methods its pluvial area
-    const scopeOf = (id, Aof = Ap) => methodScope(id, { A: Aof, lat: basin.lat, Ts, regulated, landUse: w.landUse });
+    const scopeOf = (id, Aof = Ap, tcStorm) => methodScope(id, { A: Aof, lat: basin.lat, Ts, regulated, landUse: w.landUse, tcStorm });
     const skip = (id, name, sc) => notApplicable.push({ id, name, reasons: sc.reasons, source: sc.source });
     const qv = []; // citable values
     const used = { A_km2: A, ...(pl.reduced ? { A_pluvial_km2: +Ap.toFixed(3) } : {}), tc_min: +tc.toFixed(2), CN: CN != null ? +CN.toFixed(1) : null, idfStation: rain.station, T: Ts, basin: basin.source };
@@ -378,7 +379,7 @@ export default {
 
     // --- Racional (3.702.5): A = «área aportante» (ec. 3.702.5.1), the basin as delineated
     const C10 = w.C10;
-    const scRat = scopeOf("rational", A);
+    const scRat = scopeOf("rational", A, tc);
     if (pl.reduced && scRat.applies) scRat.notes.push(`usa el área aportante de la cuenca, ${A.toFixed(2)} km² (3.702.5); los procedimientos del MC estiman crecidas de lluvia y no tratan cuencas cubiertas de nieve (3.702.1): el área pluvial (${Ap.toFixed(2)} km²) la usan los métodos de la DGA`);
     if (!scRat.applies) skip("rational", "Racional", scRat);
     else if (A < 25 || C10 != null) {
@@ -410,7 +411,7 @@ export default {
       if (zone) flag("zone_from_latitude", `zona ${zone} del hidrograma sintético (${ZONES[zone].regions}) asignada por la latitud ${basin.lat.toFixed(2)}°: confírmela en inputs.design_flow.hydroZone`);
     }
     if (zone && !ZONES[zone]) reject([`hydroZone: one of ${Object.keys(ZONES).join(", ")}`]);
-    const scHu = scopeOf("hu_linsley");
+    const scHu = scopeOf("hu_linsley", Ap, tcHu);
     const huRole = A >= 25 ? "governs" : "contrast"; // MC 3.702.7: unit hydrographs for basins of 25–4.500 km²
     if (!scHu.applies) { skip("hu_linsley", "Hidrograma unitario sintético tipo Linsley", scHu); if (basin.flatReach && !regulated.cleared) flag("hu_regulated", "el hidrograma sintético no se calcula: la cuenca tiene un probable embalse, tranque o lago en el cauce (DGA §3.2.4)"); }
     else if (rainMethods) {
@@ -437,7 +438,7 @@ export default {
     }
 
     // --- Gray synthetic UH (DGA 1995 §3.2.2): contrast of the Linsley type (§3.2.4), same scope
-    const scGray = scopeOf("hu_gray");
+    const scGray = scopeOf("hu_gray", Ap, tcHu);
     if (!scGray.applies) skip("hu_gray", "Hidrograma unitario sintético tipo Gray", scGray);
     else if (rainMethods && CN != null) {
       if (!(Number.isFinite(pb.slopeMean) && pb.slopeMean > 0)) flag("gray_missing_slope", "el hidrograma tipo Gray usa la pendiente media de la cuenca (DGA §3.2.2, ec. 3.16) y falta: no se calcula (dé basin.slope_mean)");
@@ -470,7 +471,6 @@ export default {
       // daily rainfall of period T: CF(T)·P10D (pluviometric) or P24(T)/1,1 (pluviographic)
       const daily = Object.fromEntries([...new Set([10, ...Ts])].map((T) => [T,
         idf.pluviometric ? cfAt(rain.station, T).value * rain.p10d : idf.rain(1440, T).mm / 1.1]));
-      if (!idf.pluviometric && rainMethods) flag("daily_from_p24", "Verni-King y DGA-AC usan lluvia diaria; se estimó como P24/1,1 de la IDF pluviográfica");
       const src = "MC-V3 3.702.6 (solo estimación preliminar o contraste); DGA (1995) §3.1, coeficientes de koi-flow data/coef_hidro.json";
       const perT = (sc, f) => Object.fromEntries(Ts.map((T) => [T, sc.outT[T] ? { Q: null, outOfScope: sc.outT[T] } : f(T)]));
       if (w.dga.region && rainMethods) {
@@ -483,7 +483,7 @@ export default {
         else methods.push({ id: "verni_king", name: "Verni-King modificada", source: `${src}; C(T)/C(T=10) de la Tabla 3.26 por región`, range: vk.rango, role: "contrast", area: "pluvial", A_km2: Ap, scope: sc,
           values: perT(sc, (T) => ({ Q: vk.valores[T].Q, C: vk.valores[T].C, P_daily: daily[T] })) });
         // DGA rational formula (§3.1.3): C(T=10) of Tabla 3.27 × Tabla 3.26, i(Tc of the pluvial basin)
-        const scR = scopeOf("dga_rational");
+        const scR = scopeOf("dga_rational", Ap, tcHu);
         if (!DGA_REGIONS.includes(w.dga.region)) { /* flagged as dga_region_unknown */ }
         else if (!scR.applies) skip("dga_rational", "Fórmula racional de la DGA", scR);
         else methods.push({ id: "dga_rational", name: "Fórmula racional de la DGA", source: "MC-V3 3.702.6 (solo contraste); DGA (1995) §3.1.3, ec. 3.5, C(T=10) de la Tabla 3.27 y C(T)/C(T=10) de la Tabla 3.26",
@@ -500,6 +500,9 @@ export default {
           else methods.push({ id: "dga_ac", name: "DGA-AC", zone: ac.zona, source: src, range: ac.rango, role: "contrast", area: "pluvial", A_km2: Ap, scope: sc, values: perT(sc, (T) => ({ Q: ac.valores[T].Q, Q10_md: ac.Q10, alfa: ac.alfa })) });
         } else flag("dga_zone_unknown", `dga.zone "${w.dga.zone}" no existe — use una de: ${ac.zonas.join(", ")}`);
       }
+      // only when a daily-rain method was computed: dga.zone may be there just for the α of a gauge
+      if (!idf.pluviometric && methods.some((m) => m.id === "verni_king" || m.id === "dga_ac"))
+        flag("daily_from_p24", "Verni-King y DGA-AC usan lluvia diaria; se estimó como P24/1,1 de la IDF pluviográfica");
     }
 
     // the zone of the synthetic UH only matters when the UH is computed

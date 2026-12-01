@@ -28,6 +28,8 @@ const MC = (clause) => `${MC_EDITION}, ${clause}`;
 const RELIEF = { mountain: 0.10, sloped: 0.05 };
 const SMALL_KM2 = 25; // the MC calls basins under 25 km² "cuencas pequeñas" (3.702.5)
 export const DGA_T_MAX = 100; // DGA §1: "inferiores a 100 años"; its tables reach T = 100, which is accepted
+export const IDF_MAX_MIN = 1440; // the IDF of 3.702.4 (tables and coefficients) runs from 5 min to 24 h
+const STORM_METHODS = new Set(["rational", "hu_linsley", "hu_gray", "dga_rational"]); // rain of duration Tc from the IDF
 
 /**
  * Scope of a Tc formula of Tabla 3.702.501.A.
@@ -64,13 +66,16 @@ export function tcScope(id, b, o = {}) {
  * Scope of a flood method for a basin. `perT` lists the periods outside the method's scope.
  * @param {string} id
  * @param {{ A: number, lat?: number, Ts: number[], regulated?: { flagged: boolean, cleared: boolean, note?: string },
- *           landUse?: string, homogeneity?: string }} c  A: the area the method uses (pluvial for the DGA methods)
+ *           landUse?: string, homogeneity?: string, tcStorm?: number }} c  A: the area the method uses (pluvial for the DGA methods);
+ *   tcStorm: storm duration of the methods that read the IDF at Tc (min)
  * @returns {{ applies: boolean, reasons: string[], notes: string[], outT: Record<number, string>, source: string }}
  */
 export function methodScope(id, c) {
   const reasons = [], notes = [], outT = {};
   const tLimit = (src) => { for (const T of c.Ts) if (T > DGA_T_MAX) outT[T] = `T = ${T} años: la DGA valida sus métodos para T de hasta 100 años (${src})`; };
   let source;
+  if (STORM_METHODS.has(id) && Number.isFinite(c.tcStorm) && c.tcStorm > IDF_MAX_MIN)
+    reasons.push(`la tormenta dura Tc = ${dec(c.tcStorm, 0)} min, más que las 24 h de la curva IDF (${MC("3.702.4")}): la lluvia de esa duración no está definida`);
   switch (id) {
     case "rational":
       source = MC("3.702.5");
