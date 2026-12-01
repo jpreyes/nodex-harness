@@ -30,3 +30,7 @@ Del punto en el mapa a la memoria hidráulica, según el Manual de Carreteras (M
 ## Estado
 
 En arranque (diciembre de 2026).
+
+## Licencia
+
+AGPL-3.0. Ver [LICENSE](LICENSE).
