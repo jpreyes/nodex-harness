@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.10.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.11.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -63,7 +63,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.10.0",
+  "contractVersion": "0.11.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -71,7 +71,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
   "finishedAt": "2026-12-01T15:30:00.020Z",
   "inputs":  [{ "role": "case", "file": "case.snapshot.json", "sha256": "…", "source": "/ruta/al/canal.hidro.json" }],
   "outputs": [{ "role": "result", "file": "result.json", "sha256": "…" }],
-  "externals": { "koiFlow": { "commit": "c841438…", "pinned": "c841438…", "matchesPin": true } },
+  "externals": { "koiFlow": { "commit": "89e2d49…", "pinned": "89e2d49…", "matchesPin": true } },
   // las ops que usan Python agregan "python": { "version", "packages" }
   "error": null
 }
@@ -441,6 +441,12 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.11.0** (2026-12-01):
+  - `bridge` contrastado con HEC-RAS en cuatro puentes reales: queda a 4 cm o menos en el nivel. Respeta `downstream.slope` (antes la ignoraba), acepta puentes gemelos (`otherBridge`), tablero con bajo viga variable, n por estaciones y áreas inefectivas. Importador de modelos HEC-RAS en texto (`engine/src/import/hecras.js`).
+  - `culvert` contrastado con HEC-RAS 6.6 en 182 caudales (He a 3,5 % o menos): control de salida con el perfil en el conducto, carga crítica a la entrada en pendiente fuerte con salida libre (`outlet_critical_inlet`), pendiente de la entrada biselada y velocidad de salida en pendiente fuerte.
+  - `watershed` entrega la curva hipsométrica; `design_flow` usa el área pluvial bajo la línea de nieves (DGA §2.2) en los métodos DGA y suma el hidrograma tipo Gray, la racional de la DGA y la transposición regional desde varias estaciones. Linsley y Gray usan la pendiente media de la cuenca (DGA §2.1). Verni-King usa el factor de frecuencia de su región. Sin reducción areal (no la prescriben el MC ni la DGA).
+  - Op `export_koi` (§4.10). La memoria muestra la línea de nieves, el área por método, Gray y el método regional.
+  - koi-flow fijado en `89e2d49`: c del cajón con aletas 30–75° y Ke del cajón con muros paralelos (HDS-5).
 - **0.10.0** (2026-12-01): alcance de cada método y fórmula de Tc según el MC-V3 y la DGA (1995): fuera de alcance no se usan (`result.scope`); el hidrograma sintético no se calcula con un embalse en el cauce salvo declaración del ingeniero, y usa el Tc de California (DGA §2.3); Verni-King y DGA-AC solo hasta T = 100. La memoria muestra el alcance.
 - **0.9.0** (2026-12-01): `design_flow` con estación fluviométrica (`gauge`, 3.702.3): cuantiles de una corrida `streamflow` adoptada o publicados, factor a instantáneo y transposición por área; gobierna cuando se da. Reproduce el caso dorado S17. `report` agrega el capítulo de la estación y la revisa en la cadena.
 - **0.8.1** (2026-12-01): `watershed` calcula la pendiente de Taylor–Schwarz sin los tramos del cauce a cota constante (antes un embalse aplanado por el DEM la hacía colapsar: Pupío 0,0008 → 0,078 m/m), con `channel_flat_length`, `channel_slope_ts_all` y la alerta `channel_flat_reach`.

@@ -74,7 +74,7 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 
 ## Estado
 
-Harness hidráulico, contrato v0.10.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente) y `report` (memoria hidráulica DOCX). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). Falta contrastar el puente con HEC-RAS en casos reales.
+Harness hidráulico, contrato v0.11.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `engine/src/import/hecras.js`.
 
 ## Licencia
 
