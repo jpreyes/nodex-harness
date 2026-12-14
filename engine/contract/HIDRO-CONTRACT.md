@@ -557,6 +557,7 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 ## 7. Externos
 
 - **koi-flow** está fijado como submódulo en `vendor/koi-flow`. El manifiesto registra el commit en uso y si coincide con el fijado.
+- **Paquete `nodex-hydro` (pip):** lleva nxh y koi-flow (`js/`, `lib/`, `wasm/`, `data/`) con el mismo orden de carpetas que el repo. Como esa copia no tiene git, trae el commit de koi-flow en `vendor/koi-flow/KOI_COMMIT` y el manifiesto lo registra igual. El paquete fija `NXH_PYTHON` al intérprete donde está instalado. `nxh locate` entrega la ruta del CLI y ese intérprete a una aplicación que corre nxh con su propio Node.
 - **AutoCAD** (opcional, `terrain` con un DWG): `accoreconsole.exe` (ruta en `NXH_ACCORECONSOLE`, o la carpeta `AutoCAD 20xx` más nueva de Program Files\Autodesk). Sin él, el DWG se exporta a DXF en el CAD. El resultado registra la versión de AutoCAD de cada conversión.
 - **Python** (`watershed`, `profiles` con DEM y `terrain` con base `dem` o `project_dem`): pysheds, rasterio, shapely y pyproj, con las versiones de `engine/py/requirements.txt`. El motor usa `NXH_PYTHON` si está definido; si no, `.venv` del repo; si no, `python`. El manifiesto registra la versión de Python y de cada paquete.
 - **Copernicus DEM GLO-30** se lee desde AWS Open Data y se guarda en `<carpeta del caso>/.nxh/cache/`. El resultado lleva su atribución.

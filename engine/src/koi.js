@@ -8,7 +8,7 @@
 // scoped loader instead, so network fetches keep working.
 // =============================================================================
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,14 +21,21 @@ export function koiDir() {
 }
 
 let cachedCommit;
+/** The koi-flow commit: git when the external is a checkout, else KOI_COMMIT, the stamp a packaged copy
+ *  carries (pypi/build_wheel.py writes it from the checkout it staged). */
 function headCommit(dir) {
   if (cachedCommit !== undefined) return cachedCommit;
-  try {
-    cachedCommit = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-    }).trim();
-  } catch {
-    cachedCommit = null;
+  cachedCommit = null;
+  if (existsSync(join(dir, ".git"))) {
+    try {
+      cachedCommit = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      }).trim();
+    } catch { /* git missing: try the stamp */ }
+  }
+  if (!cachedCommit && existsSync(join(dir, "KOI_COMMIT"))) {
+    const stamp = readFileSync(join(dir, "KOI_COMMIT"), "utf8").trim();
+    if (/^[0-9a-f]{40}$/.test(stamp)) cachedCommit = stamp;
   }
   return cachedCommit;
 }

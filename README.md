@@ -92,6 +92,14 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 { "mcpServers": { "nxh": { "command": "node", "args": ["<ruta>/nodex-harness/mcp/server.js"] } } }
 ```
 
+### Paquete de Python (`nodex-hydro`)
+
+`pypi/` arma un wheel que lleva nxh y koi-flow en el commit fijado. Node.js y las librerías de Python llegan como dependencias de pip. El paquete trae la orden `nxh`, el servidor MCP (`nxh mcp`) y la API `import nodex_hydro`.
+
+```
+python pypi/build_wheel.py --smoke   # wheel en pypi/dist; --smoke lo instala en un venv nuevo y corre nxh selftest
+```
+
 ## Estado
 
 Harness hidráulico, contrato v0.16.0: almacén de corridas, CLI `nxh`, servidor MCP, koi-flow fijado como submódulo y las ops `normal_depth`, `watershed` (cuenca), `return_period`, `rainfall` (lluvia de diseño e IDF), `stations` y `streamflow` (datos DGA descargados solos) , `design_flow` (caudal de diseño), `culvert` (alcantarilla), `bridge` (puente), `terrain` (superficie del cauce desde un plano CAD), `profiles` (secciones del tramo), `report` (memoria hidráulica DOCX) y `export_koi` (el caso como proyecto koi-flow). La alcantarilla está contrastada con HEC-RAS 6.6 en una matriz de 182 caudales (§4.7 del contrato; `scripts/hecras-culvert-compare.mjs`). El puente está contrastado con HEC-RAS en cuatro puentes reales (nivel a 4 cm o menos, §4.8), y los modelos HEC-RAS en texto se importan con `nxh import hecras` (geometría y flujo permanente → `inputs.bridge` del caso, o al tramo con `--to-reach`). El tramo del cauce y sus secciones se trazan en el mapa con `nxh map` y la op `profiles` (§4.11), y la batimetría de un plano CAD entra con la op `terrain` (§4.12).

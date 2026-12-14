@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# ONE universal wheel (py3-none-any): nxh is JavaScript with no npm dependencies, Node.js arrives as a pip
+# dependency (nodejs-wheel-binaries) and the Python workers' native libraries (GDAL in rasterio, PROJ in pyproj,
+# GEOS in shapely, LLVM in numba) arrive as those projects' own wheels. build_wheel.py stages nxh and the pinned
+# koi-flow into src/nodex_hydro/_vendor and sets the version from nxh's package.json.
+[project]
+name = "nodex-hydro"
+version = "0.0.0"
+description = "Road drainage hydraulics by the Chilean Manual de Carreteras (MC-V3): basin, design flow, culverts and bridges, with every number traced to a run. The nxh engine and its CLI, MCP server and Python API."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "nodex-harness" }]
+keywords = ["hydrology", "hydraulics", "culvert", "bridge", "watershed", "manual de carreteras", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: JavaScript",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Scientific/Engineering :: Hydrology",
+  "Natural Language :: Spanish",
+]
+# Floors, not pins: engine/py/requirements.txt pins the versions the checkout is tested with; a wheel that pinned
+# them would refuse to install next to anything else. Every run records the versions it actually used
+# (manifest externals.python), so a number still traces to its libraries.
+dependencies = [
+  "nodejs-wheel-binaries>=22",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "shapely>=2.0",
+  "pyproj>=3.6",
+  "rasterio>=1.4",
+  "pysheds>=0.5,<0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/jpreyes/nodex-harness"
+Source = "https://github.com/jpreyes/nodex-harness"
+Issues = "https://github.com/jpreyes/nodex-harness/issues"
+
+[project.scripts]
+nxh = "nodex_hydro.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["nodex_hydro"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+nodex_hydro = ["_vendor/**/*"]

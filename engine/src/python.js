@@ -1,7 +1,7 @@
 // Python workers (HIDRO-CONTRACT §7). The watershed op and the DEM profiles use them: pysheds and
 // rasterio have no Node equivalent. Protocol: one JSON request on stdin, one JSON
 // response on stdout. The interpreter is NXH_PYTHON, else the repo's .venv, else
-// `python` on PATH.
+// `python` on PATH. The nodex-hydro wheel sets NXH_PYTHON to the interpreter it is installed in.
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -32,7 +32,10 @@ export function pythonStatus() {
     } catch { /* fall through */ }
   }
   const why = r.error?.message ?? (r.stderr || "").trim().split(/\r?\n/).pop() ?? `exit ${r.status}`;
-  cached = { present: false, error: why, hint: "python -m venv .venv && .venv/Scripts/python -m pip install -r engine/py/requirements.txt" };
+  const hint = process.env.NXH_PACKAGED
+    ? `pip install --force-reinstall nodex-hydro (in the environment of ${exe})`
+    : "python -m venv .venv && .venv/Scripts/python -m pip install -r engine/py/requirements.txt";
+  cached = { present: false, error: why, hint };
   return cached;
 }
 
