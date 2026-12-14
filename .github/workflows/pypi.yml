@@ -73,7 +73,7 @@ jobs:
         include:
           - { os: ubuntu-latest,  python: "3.11" }
           - { os: windows-latest, python: "3.12" }
-          - { os: macos-14,       python: "3.13" }
+          - { os: macos-15,       python: "3.13" }   # arm64; macos-14 was retired ("not supported", 2026-12)
     defaults:
       run:
         shell: bash

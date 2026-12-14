@@ -23,7 +23,7 @@ El workflow [`.github/workflows/pypi.yml`](../.github/workflows/pypi.yml) arma e
 1. Sube la versión en `package.json` y haz commit en `main`. El wheel toma esa versión, y el motor la estampa en cada corrida. PyPI no acepta dos veces la misma versión, así que el workflow lo revisa antes de construir.
 2. Corre una prueba en *Actions → pypi → Run workflow*, con `publish` desmarcado. El workflow:
    - construye el wheel una vez, en Linux;
-   - lo instala desde el archivo en un venv nuevo, en Linux (Python 3.11), Windows (3.12) y macOS arm64 (3.13);
+   - lo instala desde el archivo en un venv nuevo, en Linux (Python 3.11), Windows (3.12) y macOS 15 arm64 (3.13);
    - ahí corre `python -m nodex_hydro selftest` (motor y pin de koi-flow, `normal_depth`, cuenca sobre el DEM sintético, servidor MCP), desde una carpeta sin el repo.
 
    El wheel queda como artefacto `wheel` durante 7 días.
