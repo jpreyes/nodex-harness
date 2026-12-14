@@ -1,0 +1,118 @@
+# pypi — `pip install nodex-hydro`.
+#
+# ONE universal wheel (py3-none-any): nxh (pure Node) and the pinned koi-flow ride inside it; Node.js comes as a
+# dependency wheel (nodejs-wheel-binaries) and numpy/scipy/rasterio/pysheds… from PyPI. pypi/build_wheel.py
+# refuses a koi-flow that is not at the commit nxh pins, so the submodule is checked out with the repo.
+#
+# The wheel is built once and proven on Linux, Windows and macOS before it can be published: installed from the
+# wheel FILE into a fresh venv, run from a directory with no checkout in sight, `nodex_hydro selftest` must run
+# normal_depth, a watershed on the synthetic DEM and the MCP server.
+#
+# Publishing is opt-in (publish: true), only from main, and uses PyPI Trusted Publishing — no token is stored
+# anywhere. The `pypi` environment and the trusted publisher are configured once (see pypi/PUBLISHING.md).
+name: pypi
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload the wheel to PyPI (false = build and test only)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # PyPI never accepts the same version twice: catch it here, before the matrix, not at the upload.
+      - name: Version (package.json) and whether PyPI already has it
+        id: version
+        run: |
+          set -euo pipefail
+          V=$(python -c "import json; print(json.load(open('package.json'))['version'])")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/nodex-hydro/$V/json")
+          if [ "$CODE" = "200" ]; then
+            if [ "${{ inputs.publish }}" = "true" ]; then
+              echo "::error::nodex-hydro $V is already on PyPI — raise the version in package.json first."; exit 1
+            fi
+            echo "::warning::nodex-hydro $V is already on PyPI; this run can build and test but not publish it."
+          fi
+          echo "nodex-hydro $V (PyPI: $CODE)"
+
+      - name: Build the wheel
+        run: |
+          python -m pip install -q --upgrade pip
+          python pypi/build_wheel.py --out wheelhouse
+          ls -la wheelhouse
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: wheelhouse/nodex_hydro-*.whl
+          if-no-files-found: error
+          # The account's Actions storage is shared by every repo; PyPI keeps the published wheels.
+          retention-days: 7
+
+  selftest:
+    name: selftest ${{ matrix.os }} · py${{ matrix.python }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  python: "3.11" }
+          - { os: windows-latest, python: "3.12" }
+          - { os: macos-14,       python: "3.13" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No checkout: only the wheel, so nothing from the repo can be what makes it pass.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: wheelhouse
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install into a fresh venv and run the selftest
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/v"
+          if [ -x "$RUNNER_TEMP/v/bin/python" ]; then PY="$RUNNER_TEMP/v/bin/python"; else PY="$RUNNER_TEMP/v/Scripts/python.exe"; fi
+          "$PY" -m pip install -q --upgrade pip
+          "$PY" -m pip install -q wheelhouse/nodex_hydro-*.whl
+          cd "$RUNNER_TEMP"
+          CLEAN="-u NXH_PYTHON -u NXH_KOI_DIR -u NXH_NODE -u NXH_CACHE -u NXH_PACKAGED"
+          env $CLEAN "$PY" -m nodex_hydro --version
+          env $CLEAN "$PY" -m nodex_hydro locate
+          env $CLEAN "$PY" -m nodex_hydro selftest
+
+  publish:
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+    needs: [build, selftest]
+    runs-on: ubuntu-latest
+    # The trusted publisher on pypi.org names this repo, this workflow file and this environment.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/nodex-hydro/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - run: ls -la dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
