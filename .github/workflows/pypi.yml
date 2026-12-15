@@ -24,6 +24,10 @@ on:
         type: choice
         options: [nodex-hydro, nodex-harness]
         default: nodex-hydro
+      macos:
+        description: "Also run the selftest on macOS (its arm64 runners often wait 15 min and are never assigned)"
+        type: boolean
+        default: false
       publish:
         description: "Upload the wheel to PyPI (false = build and test only)"
         type: boolean
@@ -92,10 +96,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest,  python: "3.11" }
-          - { os: windows-latest, python: "3.12" }
-          - { os: macos-15,       python: "3.13" }   # arm64; macos-14 was retired ("not supported", 2026-12)
+        # macOS is opt-in: GitHub's macOS arm64 runners repeatedly left the job unassigned ("not acquired by
+        # Runner … after multiple attempts", 2026-12-14/15), and a selftest that cannot run blocks the upload.
+        # macos-15 is arm64; macos-14 was retired ("not supported", 2026-12).
+        include: ${{ fromJSON(inputs.macos
+          && '[{"os":"ubuntu-latest","python":"3.11"},{"os":"windows-latest","python":"3.12"},{"os":"macos-15","python":"3.13"}]'
+          || '[{"os":"ubuntu-latest","python":"3.11"},{"os":"windows-latest","python":"3.12"}]') }}
     defaults:
       run:
         shell: bash

@@ -30,7 +30,7 @@ El workflow [`.github/workflows/pypi.yml`](../.github/workflows/pypi.yml) arma e
 1. Sube la versión del paquete (tabla de arriba) y haz commit en `main`. PyPI no acepta dos veces la misma versión, así que el workflow lo revisa antes de construir. En `nodex-hydro`, el motor estampa esa misma versión en cada corrida.
 2. Corre una prueba en *Actions → pypi → Run workflow*: elige el paquete y deja `publish` desmarcado. El workflow:
    - construye el wheel una vez, en Linux;
-   - lo instala desde el archivo en un venv nuevo, en Linux (Python 3.11), Windows (3.12) y macOS 15 arm64 (3.13), con sus dependencias desde PyPI;
+   - lo instala desde el archivo en un venv nuevo, en Linux (Python 3.11) y Windows (3.12), con sus dependencias desde PyPI. Marca `macos` para probar también en macOS 15 arm64 (3.13); viene desmarcado porque GitHub a menudo no asigna máquina macOS y la prueba que no corre bloquea la subida;
    - ahí corre el selftest del paquete, desde una carpeta sin el repo:
      - `nodex-hydro`: motor y pin de koi-flow, `normal_depth`, cuenca sobre el DEM sintético y servidor MCP;
      - `nodex-harness`: el selftest de `nodex-hydro`, el de `opennodex` y luego el servidor MCP combinado, llamando una herramienta de cada motor a través de él.
