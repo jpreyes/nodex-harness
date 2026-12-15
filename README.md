@@ -100,7 +100,13 @@ Con una estación fluviométrica en el sitio o en una cuenca vecina, `design_flo
 python pypi/build_wheel.py --smoke   # wheel en pypi/dist; --smoke lo instala en un venv nuevo y corre nxh selftest
 ```
 
-La publicación en PyPI la hace el workflow `pypi` (GitHub Actions, Trusted Publishing); los pasos están en [`pypi/PUBLISHING.md`](pypi/PUBLISHING.md).
+`pypi/harness/` arma `nodex-harness`, el harness completo en una instalación. Instala `nodex-hydro` y `opennodex` como dependencias, y agrega un comando (`nodex-harness`) y un servidor MCP con las herramientas de los dos motores. Habla con cada motor como proceso aparte y no importa el código de opennodex.
+
+```
+python pypi/harness/build_wheel.py --smoke   # wheel en pypi/dist; --smoke corre nodex-harness selftest en un venv nuevo
+```
+
+La publicación en PyPI la hace el workflow `pypi` (GitHub Actions, Trusted Publishing), con la entrada `package` para elegir cuál; los pasos están en [`pypi/PUBLISHING.md`](pypi/PUBLISHING.md).
 
 ## Estado
 

@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# The whole harness with one pip install: nodex-hydro (hydraulics, AGPL) and opennodex (structures, proprietary)
+# arrive as dependencies; this package adds ONE command and ONE MCP server over both. It talks to each engine
+# as a separate process (its CLI or its MCP server) and never imports opennodex: the boundary is the protocol,
+# not a code link (ROADMAP, principle 5). build_wheel.py stages LICENSE beside this file and builds it.
+[project]
+name = "nodex-harness"
+version = "0.1.0"
+description = "The nodex harness in one install: road drainage hydraulics (nodex-hydro) and structural FEA (opennodex) behind one command and one MCP server."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "nodex-harness" }]
+keywords = ["hydraulics", "structural engineering", "fem", "culvert", "bridge", "manual de carreteras", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Scientific/Engineering :: Hydrology",
+  "Natural Language :: Spanish",
+]
+dependencies = [
+  "nodex-hydro>=0.1.0",
+  "opennodex>=0.1.10",
+]
+
+[project.urls]
+Homepage = "https://github.com/jpreyes/nodex-harness"
+Source = "https://github.com/jpreyes/nodex-harness"
+Issues = "https://github.com/jpreyes/nodex-harness/issues"
+
+[project.scripts]
+nodex-harness = "nodex_harness.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["nodex_harness"]
+include-package-data = false
