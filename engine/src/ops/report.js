@@ -534,6 +534,7 @@ export default {
     d.toc();
 
     // 1. Antecedentes
+    d.part("body");
     d.h(1, "Antecedentes", { pageBreak: true });
     d.h(2, "Objeto");
     const chapters = STAGES.filter((s) => runs[s.key]).map((s) => s.title.toLowerCase());
@@ -566,6 +567,7 @@ export default {
     if (runs.bridge) chapterBridge(d, runs.bridge);
     chapterChecks(d, runs);
     chapterAssumptions(d, runs);
+    d.part("annex");
     annexes(d, runs);
 
     const docx = d.build();
@@ -579,8 +581,16 @@ export default {
       values: [],
       warnings: [...(draft ? ["BORRADOR: la cadena de corridas adoptadas no es consistente"] : []), ...flags.map((f) => f.message),
         ...(included.some((x) => x.quality === "verify") ? ["hay corridas con calidad «verificar»: sus alertas quedan en la memoria"] : [])],
-      report: { runs: included, chapters: included.map((x) => x.stage), compliant: st?.result.compliant ?? null, bytes: docx.length },
-      artifacts: [{ role: "report", file: "memoria.docx", content: docx }],
+      report: { runs: included, chapters: included.map((x) => x.stage), compliant: st?.result.compliant ?? null, bytes: docx.length, blocks: "memoria.blocks.json", figures: d.media.length },
+      artifacts: [
+        { role: "report", file: "memoria.docx", content: docx },
+        // the same content as neutral blocks, for the memoria of the whole obra (§4.9)
+        { role: "report_blocks", file: "memoria.blocks.json", content: Buffer.from(JSON.stringify({
+          schema: "hidro-report-blocks/1", name: caseData.name, structure: type ?? null, draft, issues, compliant: st?.result.compliant ?? null,
+          engine: `nxh ${ENGINE.version}`, contract: CONTRACT_VERSION, runs: included, blocks: d.blocks,
+        })) },
+        ...d.media.map((m, k) => ({ role: "report_figure", file: `figura-${k + 1}.png`, content: m.data })),
+      ],
     };
   },
 };

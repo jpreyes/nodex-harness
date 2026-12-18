@@ -47,14 +47,29 @@ export class Docx {
     this.counters = [0, 0, 0];
     this.tables = 0;
     this.figures = 0;
+    // The same content as neutral blocks (HIDRO-CONTRACT §4.9, `memoria.blocks.json`): what another document —
+    // the memoria of the whole obra — needs to carry these chapters without re-reading the runs. Recorded by the
+    // public calls below; a call made from inside another (a table's caption and source) is not recorded twice.
+    this.blocks = [];
+    this.partName = "cover";
+    this.depth = 0;
+  }
+
+  /** Which part of the document the next blocks belong to: cover, body or annex. */
+  part(name) { this.partName = name; return this; }
+  rec(block, fn) {
+    if (this.depth === 0) this.blocks.push({ ...block, part: this.partName });
+    this.depth++;
+    try { return fn(); } finally { this.depth--; }
   }
 
   /** Cover title / subtitle lines. */
-  title(text) { this.body.push(pXml(text, { style: "Title" })); return this; }
-  subtitle(text) { this.body.push(pXml(text, { style: "Subtitle" })); return this; }
+  title(text) { return this.rec({ t: "title", text }, () => { this.body.push(pXml(text, { style: "Title" })); return this; }); }
+  subtitle(text) { return this.rec({ t: "subtitle", text }, () => { this.body.push(pXml(text, { style: "Subtitle" })); return this; }); }
 
   /** Numbered heading (1., 1.1, 1.1.1); returns the number string. */
   h(level, text, { pageBreak = false } = {}) {
+    if (this.depth === 0) this.blocks.push({ t: "h", level, text, part: this.partName });
     this.counters[level - 1]++;
     for (let k = level; k < this.counters.length; k++) this.counters[k] = 0;
     const num = this.counters.slice(0, level).join(".") + (level === 1 ? "." : "");
@@ -63,16 +78,17 @@ export class Docx {
   }
 
   /** Unnumbered heading (annexes, table of contents). */
-  hPlain(level, text, { pageBreak = false } = {}) { this.body.push(pXml(text, { style: `Heading${level}`, pageBreakBefore: pageBreak })); return this; }
+  hPlain(level, text, { pageBreak = false } = {}) { return this.rec({ t: "hPlain", level, text }, () => { this.body.push(pXml(text, { style: `Heading${level}`, pageBreakBefore: pageBreak })); return this; }); }
 
-  p(runs, o = {}) { this.body.push(pXml(runs, o)); return this; }
-  note(runs) { this.body.push(pXml(runs, { style: "Nota" })); return this; }
-  warn(runs) { this.body.push(pXml(runs, { style: "Alerta" })); return this; }
-  bullets(items) { for (const it of items) this.body.push(pXml(it, { style: "Vineta", numId: 1 })); return this; }
+  p(runs, o = {}) { return this.rec({ t: "p", runs }, () => { this.body.push(pXml(runs, o)); return this; }); }
+  note(runs) { return this.rec({ t: "note", runs }, () => { this.body.push(pXml(runs, { style: "Nota" })); return this; }); }
+  warn(runs) { return this.rec({ t: "warn", runs }, () => { this.body.push(pXml(runs, { style: "Alerta" })); return this; }); }
+  bullets(items) { return this.rec({ t: "bullets", items }, () => { for (const it of items) this.body.push(pXml(it, { style: "Vineta", numId: 1 })); return this; }); }
   pageBreak() { this.body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>'); return this; }
 
   /** Table of contents field (Word fills it on open; LibreOffice on update). */
   toc(label = "Índice") {
+    if (this.depth === 0) this.blocks.push({ t: "toc", part: this.partName });
     this.body.push(pXml(label, { style: "TituloIndice" }));
     this.body.push(
       '<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-2" \\h \\z \\u </w:instrText></w:r>' +
@@ -91,7 +107,8 @@ export class Docx {
    * @param {{ head: string, w?: number, align?: "left"|"right"|"center" }[]} cols widths in cm (scaled to the text width)
    * @param {(Run|Run[])[][]} rows @param {{ caption?: string, source?: string, small?: boolean }} [o]
    */
-  table(cols, rows, o = {}) {
+  table(cols, rows, o = {}) { return this.rec({ t: "table", cols, rows, caption: o.caption ?? null, source: o.source ?? null, small: !!o.small }, () => this.tableXml(cols, rows, o)); }
+  tableXml(cols, rows, o) {
     if (o.caption) this.caption("Tabla", o.caption);
     const total = cols.reduce((a, c) => a + (c.w ?? 1), 0);
     const tw = cols.map((c) => Math.round(((c.w ?? 1) / total) * TEXT_WIDTH_CM * 567));
@@ -113,6 +130,9 @@ export class Docx {
 
   /** PNG figure scaled to `widthCm` (default the text width), with a numbered caption below. */
   image(png, pxW, pxH, caption, widthCm = TEXT_WIDTH_CM) {
+    return this.rec({ t: "image", file: `figura-${this.media.length + 1}.png`, pxW, pxH, caption: caption ?? null, widthCm }, () => this.imageXml(png, pxW, pxH, caption, widthCm));
+  }
+  imageXml(png, pxW, pxH, caption, widthCm) {
     const id = this.media.length + 1;
     this.media.push({ name: `image${id}.png`, data: png });
     const cx = Math.round(widthCm * EMU_PER_CM), cy = Math.round((cx * pxH) / pxW);
