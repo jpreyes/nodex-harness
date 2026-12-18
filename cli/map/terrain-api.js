@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync } from "no
 import { join, dirname, resolve, relative, sep, extname, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { run, show } from "../../engine/src/index.js";
-import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+import { listCaseRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
 import { readCad, inventory, dxfModule, findAccoreconsole } from "../../engine/src/terrain/cad.js";
 import { cadMap, checkCrs, DATUM_CHOICES } from "../../engine/src/terrain/crs.js";
 import { buildCadSurface, coverageOutline, suggestLayers, layerCounts } from "../../engine/src/terrain/surface.js";
@@ -66,7 +66,7 @@ export function terrainApi(ctx) {
   }
 
   function terrainRuns(adopted) {
-    return listRuns(STORE).filter((m) => m.op === "terrain").map((m) => {
+    return listCaseRuns(STORE, CASE).filter((m) => m.op === "terrain").map((m) => {
       let r = null;
       if (m.status === "ok") { try { r = JSON.parse(readFileSync(join(STORE, m.runId, "result.json"), "utf8")); } catch { /* listed anyway */ } }
       return { runId: m.runId, status: m.status, startedAt: m.startedAt, error: m.error?.message ?? null, quality: r?.quality ?? null, flags: (r?.flags ?? []).map((f) => f.code),

@@ -3,10 +3,10 @@
 // With --json the only stdout is one JSON object; diagnostics go to stderr.
 
 import { resolve, join, dirname } from "node:path";
-import { capabilities, validate, run, runs, show, query, defaultStore } from "../engine/src/index.js";
+import { capabilities, validate, run, runs, show, query, flood, floodGeoJson, defaultStore } from "../engine/src/index.js";
 import { startMapServer, openBrowser } from "./map/server.js";
 import { adoptRun, newCase, caseStatus, setCaseField } from "./case.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { setProgressSink } from "../engine/src/progress.js";
 import { importHecras, reachApply } from "./case-io.js";
 import { streams as streamsCmd, printStreams } from "./streams.js";
@@ -21,10 +21,14 @@ commands:
                                      default store: <case folder>/.nxh/runs. --progress writes
                                      one JSON line per step on stderr ({"progress": {op, stage,
                                      message, t_s}}): DEM download, window, routing, CAD…
-  runs list [--store <dir> | --case <case>]
+  runs list [--store <dir> | --case <case> [--all]]   with --case: that case's runs only
   runs show <runId> [--store <dir> | --case <case>]
   query <runId> <valueId> [--store <dir> | --case <case>]
                                      read one cited value from a stored run, no re-run
+  flood <runId> [--store <dir> | --case <case>] [--out <file.geojson>]
+                                     flood extent of a bridge run on the map: each section's level
+                                     against its ground, joined between sections (1D interpolation,
+                                     not a 2D model). --out writes it as GeoJSON (WGS84)
   import hecras <geometry.gNN> [--flow <f.fNN>] [--bridge <river station>] [--profile <name>] [--results <model.RASexport.sdf>]
                 [--river <name>] [--reach <name>] [--out <case.hidro.json>]
                                      inputs.bridge from a HEC-RAS text model; with --out writes the
@@ -121,7 +125,8 @@ function human(cmd, out) {
       break;
     case "runs list":
       if (!out.runs.length) console.log(`no runs in ${out.store}`);
-      for (const r of out.runs) console.log(`${r.runId}  ${r.op.padEnd(16)} ${r.status}`);
+      for (const r of out.runs) console.log(`${r.runId}  ${r.op.padEnd(16)} ${r.status.padEnd(7)} ${r.case ?? ""}`);
+      if (out.otherCases) console.log(`(${out.otherCases} corridas de otros casos de la carpeta: --all las lista)`);
       break;
     case "runs show":
       console.log(JSON.stringify(out, null, 2));
@@ -143,6 +148,7 @@ function human(cmd, out) {
       break;
     case "adopt":
       console.log(`${out.dryRun ? "(sin escribir) " : ""}adopted.${out.op} = ${out.adopted.runId}${out.previous ? ` (antes ${out.previous.runId})` : ""} — ${out.case}`);
+      for (const w of out.warnings ?? []) console.log(`⚠ ${w}`);
       break;
     case "case new":
       console.log(`escrito: ${out.case}`);
@@ -158,6 +164,15 @@ function human(cmd, out) {
         for (const i of s.issues) console.log(`      ⚠ ${i}`);
       }
       if (out.report) console.log(`  memoria: ${out.report.runId}${out.report.draft ? " (BORRADOR)" : ""} ${out.report.file ?? ""}`);
+      break;
+    case "flood":
+      console.log(`${out.runId} · ${out.method}`);
+      for (const c of out.cases) {
+        console.log(`  ${c.kind === "design" ? "diseño" : "verificación"} T=${c.T ?? "?"} · Q ${fmt(c.Q)} m³/s · superficie ${c.area_m2 != null ? `${c.area_m2} m²` : "—"}`);
+        for (const s of c.sections) console.log(`      ${String(s.name).padEnd(12)} est. ${fmt(s.station).padStart(8)}  nivel ${fmt(s.wse).padStart(8)} m  prof. ${fmt(s.depth).padStart(6)} m  ancho ${fmt(s.topWidth).padStart(7)} m  V ${s.V != null ? fmt(s.V) : "—"} m/s${s.open.left || s.open.right ? "  ⚠ sección corta" : ""}`);
+      }
+      for (const n of out.notes) console.log(`⚠ ${n.message}`);
+      if (out.file) console.log(`archivo: ${out.file}`);
       break;
     case "query": {
       const v = out.value;
@@ -184,13 +199,22 @@ async function main() {
       break;
     case "runs":
       key = `runs ${rest[0]}`;
-      if (rest[0] === "list") out = runs(storeOf());
+      if (rest[0] === "list") out = runs(storeOf(), { casePath: flags.case && !flags.all ? resolve(flags.case) : undefined });
       else if (rest[0] === "show" && rest[1]) out = show(storeOf(), rest[1]);
       else { console.error(USAGE); return 2; }
       break;
     case "query":
       if (rest.length < 2) { console.error(USAGE); return 2; }
       out = query(storeOf(), rest[0], rest[1]);
+      break;
+    case "flood":
+      if (!rest[0]) { console.error(USAGE); return 2; }
+      out = flood(storeOf(), rest[0]);
+      if (out.ok && flags.out) {
+        const file = resolve(flags.out);
+        writeFileSync(file, JSON.stringify(floodGeoJson(out, { runId: out.runId })) + "\n");
+        out.file = file;
+      }
       break;
     case "map": {
       if (!rest[0]) { console.error(USAGE); return 2; }

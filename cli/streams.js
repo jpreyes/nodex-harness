@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defaultStore } from "../engine/src/index.js";
-import { listRuns, RUN_ID_RE } from "../engine/src/run-store.js";
+import { listCaseRuns, RUN_ID_RE } from "../engine/src/run-store.js";
 import { streamsForRun } from "../engine/src/ops/watershed.js";
 
 export const STREAMS_USAGE = `nxh streams <case.hidro.json> [--run <runId> | --all] [--force] [--store <dir>] [--json]
@@ -28,7 +28,7 @@ export async function streams(pos, flags) {
   let data;
   try { data = JSON.parse(readFileSync(casePath, "utf8").replace(/^﻿/, "")); } catch (e) { return { ok: false, exitCode: 2, errors: [{ path: "case", message: e.message }] }; }
   const store = flags.store ? resolve(flags.store) : defaultStore(casePath);
-  const ws = listRuns(store).filter((m) => m.op === "watershed" && m.status === "ok");
+  const ws = listCaseRuns(store, casePath).filter((m) => m.op === "watershed" && m.status === "ok");
   let ids;
   if (flags.all) ids = ws.filter((m) => !m.outputs.some((o) => o.role === "streams")).map((m) => m.runId);
   else if (flags.run) {

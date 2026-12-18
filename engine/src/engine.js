@@ -4,11 +4,12 @@
 // envelope of HIDRO-CONTRACT §5–6, never throws for expected failures.
 // =============================================================================
 
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve, join } from "node:path";
+import { floodExtent } from "./reach/flood.js";
 import { readCase, validateCase } from "./case.js";
 import { beginOp, endOp } from "./progress.js";
-import { writeRun, listRuns, readRun, defaultStore } from "./run-store.js";
+import { writeRun, listRuns, readRun, defaultStore, caseOfRun, runOfCase } from "./run-store.js";
 import { koiStatus } from "./koi.js";
 import { pythonStatus } from "./python.js";
 import { CONTRACT, CONTRACT_VERSION, CASE_TAG, ENGINE } from "./version.js";
@@ -97,9 +98,19 @@ export async function run(opName, casePath, opts = {}) {
     : { ok: false, exitCode: 1, runId: manifest.runId, status, manifestPath, error };
 }
 
-/** @param {string} store */
-export function runs(store) {
-  return { ok: true, store: resolve(store), runs: listRuns(store).map(({ runId, op, status, startedAt }) => ({ runId, op, status, startedAt })) };
+/**
+ * Runs of a store, newest first, each with the case file it was made from. With `casePath`, only the
+ * runs of that case (cases of one folder share a store); `otherCases` counts the ones left out.
+ * @param {string} store @param {{ casePath?: string }} [opts]
+ */
+export function runs(store, { casePath } = {}) {
+  const all = listRuns(store);
+  const mine = casePath ? all.filter((m) => runOfCase(m, casePath)) : all;
+  return {
+    ok: true, store: resolve(store),
+    runs: mine.map((m) => ({ runId: m.runId, op: m.op, status: m.status, startedAt: m.startedAt, case: caseOfRun(m) })),
+    ...(casePath ? { case: resolve(casePath), otherCases: all.length - mine.length } : {}),
+  };
 }
 
 /** @param {string} store @param {string} runId */
@@ -110,6 +121,27 @@ export function show(store, runId) {
   } catch (e) {
     return { ok: false, error: { message: e.message } };
   }
+}
+
+/**
+ * Flood extent of a stored bridge run on the map (HIDRO-CONTRACT §4.13): each section's level against
+ * its own ground, on the reach of the run's case snapshot. Reads only; computes no hydraulics.
+ * @param {string} store @param {string} runId @param {{ coords?: boolean }} [opts] coords: false drops the coordinates
+ */
+export function flood(store, runId, { coords = true } = {}) {
+  const s = show(store, runId);
+  if (!s.ok) return s;
+  const m = s.manifest;
+  const no = (message) => ({ ok: false, runId, error: { message } });
+  if (m.op !== "bridge") return no(`la corrida ${runId} es de ${m.op}: la mancha se dibuja con el eje hidráulico de una corrida de puente`);
+  if (m.status !== "ok") return no(`run ${runId} failed: ${m.error?.message}`);
+  if (!s.intact) return no(`${runId} is not intact: its files no longer match the hashes of its manifest`);
+  let snapshot;
+  try { snapshot = JSON.parse(readFileSync(join(resolve(store), runId, "case.snapshot.json"), "utf8").replace(/^\uFEFF/, "")); } catch (e) { return no(`case snapshot: ${e.message}`); }
+  const ext = floodExtent({ snapshot, result: s.result });
+  if (!ext.ok) return no(ext.reason);
+  if (!coords) for (const c of ext.cases) { delete c.polygon; for (const x of c.sections) for (const w of x.wet) delete w.coords; }
+  return { ok: true, runId, op: m.op, startedAt: m.startedAt, ...ext };
 }
 
 /**

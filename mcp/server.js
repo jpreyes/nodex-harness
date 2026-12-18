@@ -9,7 +9,7 @@
 
 import { createInterface } from "node:readline";
 import { resolve, isAbsolute } from "node:path";
-import { capabilities, validate, run, runs, show, query, defaultStore, ENGINE, CONTRACT_VERSION } from "../engine/src/index.js";
+import { capabilities, validate, run, runs, show, query, flood, defaultStore, ENGINE, CONTRACT_VERSION } from "../engine/src/index.js";
 import { adoptRun, caseStatus, setCaseField, ADOPTABLE } from "../cli/case.js";
 import { importHecras, reachApply } from "../cli/case-io.js";
 import { streams } from "../cli/streams.js";
@@ -73,9 +73,9 @@ const TOOLS = [
   },
   {
     name: "hydro_list_runs",
-    description: "List recorded runs (newest first) for a case's store or an explicit store.",
-    inputSchema: { type: "object", properties: storeProps },
-    call: (a) => runs(storeArg(a)),
+    description: "List recorded runs (newest first), each with the case file it was made from. With case: only that case's runs (cases of one folder share a store; otherCases counts the rest, all: true lists them too). With store: every run of it.",
+    inputSchema: { type: "object", properties: { ...storeProps, all: { type: "boolean", description: "With case: also the runs of other cases in the same folder" } } },
+    call: (a) => runs(storeArg(a), { casePath: a.case && !a.all ? abs(a.case) : undefined }),
   },
   {
     name: "hydro_show_run",
@@ -88,6 +88,12 @@ const TOOLS = [
     description: "Read ONE cited value (by id) from a recorded run without re-running.",
     inputSchema: { type: "object", properties: { runId: { type: "string" }, valueId: { type: "string" }, ...storeProps }, required: ["runId", "valueId"] },
     call: (a) => query(storeArg(a), a.runId, a.valueId),
+  },
+  {
+    name: "hydro_flood_extent",
+    description: "Flood extent of a recorded bridge run whose sections come from the reach (fromReach): per flow case and section, the run's water level against that section's ground — wet width, depth, mean velocity, whether the water reaches the end of the surveyed section — and the area of the outline that joins the wet edges between sections. A 1D interpolation, not a 2D model: say so when you report it. Reads only; cite the runId. coords: true adds the map coordinates (WGS84).",
+    inputSchema: { type: "object", properties: { runId: { type: "string" }, coords: { type: "boolean" }, ...storeProps }, required: ["runId"] },
+    call: (a) => flood(storeArg(a), a.runId, { coords: !!a.coords }),
   },
   {
     name: "hydro_case_status",

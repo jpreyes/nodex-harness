@@ -15,7 +15,7 @@ import { join, resolve, basename, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { run, show, defaultStore, CONTRACT_VERSION } from "../../engine/src/index.js";
-import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+import { listCaseRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
 import { streamsForRun, readDerivedStreams, derivedStreamsPath, checkCondition } from "../../engine/src/ops/watershed.js";
 import { reachApi } from "./reach-api.js";
 import { terrainApi } from "./terrain-api.js";
@@ -64,8 +64,8 @@ function writeCaseFile(casePath, data, eol) {
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
 
 /** Watershed runs of the case's store, newest first, with what the run selector shows. */
-function watershedRuns(store, adoptedId) {
-  return listRuns(store).filter((m) => m.op === "watershed").map((m) => {
+function watershedRuns(store, casePath, adoptedId) {
+  return listCaseRuns(store, casePath).filter((m) => m.op === "watershed").map((m) => {
     const r = m.status === "ok" ? readJson(join(store, m.runId, "result.json")) : null;
     const snap = readJson(join(store, m.runId, "case.snapshot.json"));
     return {
@@ -145,7 +145,7 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
     if (route === "GET /api/state") {
       const { data } = readCaseFile(CASE);
       const adopted = isObj(data.adopted?.watershed) ? data.adopted.watershed : null;
-      const runs = watershedRuns(STORE, adopted?.runId);
+      const runs = watershedRuns(STORE, CASE, adopted?.runId);
       const want = url.searchParams.get("run");
       if (want && !RUN_ID_RE.test(want)) throw new HttpError(400, "run: no es un runId");
       // by default: the adopted run if it has the D8 network, else the newest one that has it

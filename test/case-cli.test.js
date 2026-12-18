@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { readFileSync, writeFileSync, copyFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmp, writeCase, baseCase, rect } from "./helpers.js";
@@ -135,4 +135,42 @@ test("run --progress: start and end lines on stderr as JSON, stdout unchanged", 
   assert.equal(ev[1].ok, true);
   assert.equal(ev[0].op, "return_period");
   assert.equal(nxh("run", "return_period", p, "--json").stderr, "", "no progress without the flag");
+});
+
+test("two cases in one folder: each sees its own runs; adopting the other's run is said; a renamed case keeps its runs", () => {
+  const d = tmp();
+  const a = join(d, "a.hidro.json"), b = join(d, "b.hidro.json");
+  copyFileSync(EXAMPLE, a);
+  copyFileSync(EXAMPLE, b);
+  const ra = json(nxh("run", "culvert", a, "--json")), rb = json(nxh("run", "culvert", b, "--json"));
+  assert.equal(ra.ok && rb.ok, true);
+
+  const la = json(nxh("runs", "list", "--case", a, "--json"));
+  assert.deepEqual(la.runs.map((r) => [r.runId, r.case]), [[ra.runId, "a.hidro.json"]]);
+  assert.equal(la.otherCases, 1);
+  assert.equal(json(nxh("runs", "list", "--case", a, "--all", "--json")).runs.length, 2);
+  assert.equal(json(nxh("runs", "list", "--store", join(d, ".nxh", "runs"), "--json")).runs.length, 2);
+
+  // the status of b offers b's run, not a's (which may be newer or older)
+  const sb = json(nxh("case", "status", b, "--json"));
+  const cb = sb.stages.find((s) => s.key === "culvert");
+  assert.equal(cb.latest.runId, rb.runId);
+  assert.equal(cb.runCount, 1);
+  assert.equal(sb.runCount, 1);
+  assert.equal(sb.otherCases, 1);
+  assert.equal(json(nxh("case", "status", a, "--json")).stages.find((s) => s.key === "culvert").latest.runId, ra.runId);
+
+  // adopting a's run in b is allowed, and both the adoption and the status say whose run it is
+  const ad = json(nxh("adopt", "culvert", ra.runId, "--case", b, "--justification", "misma obra, otra alternativa", "--json"));
+  assert.equal(ad.ok, true);
+  assert.equal(ad.fromCase, "a.hidro.json");
+  assert.match(ad.warnings[0], /a\.hidro\.json/);
+  assert.match(json(nxh("case", "status", b, "--json")).stages.find((s) => s.key === "culvert").issues.join(" "), /se hizo con el caso a\.hidro\.json/);
+  assert.equal(json(nxh("adopt", "culvert", rb.runId, "--case", b, "--justification", "la propia", "--json")).fromCase, undefined);
+
+  // a renamed case: the runs of a file that is no longer in the folder belong to every case of it
+  renameSync(a, join(d, "c.hidro.json"));
+  const lc = json(nxh("runs", "list", "--case", join(d, "c.hidro.json"), "--json"));
+  assert.deepEqual(lc.runs.map((r) => r.runId), [ra.runId]);
+  assert.equal(lc.otherCases, 1);
 });
