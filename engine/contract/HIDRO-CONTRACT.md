@@ -1,6 +1,6 @@
 # HIDRO-CONTRACT
 
-**Versión del contrato: 0.19.0** · motor `nxh` (nodex-harness)
+**Versión del contrato: 0.20.0** · motor `nxh` (nodex-harness)
 
 Este documento es la autoridad sobre la frontera del motor hidráulico. Todo cliente (la CLI, el servidor MCP y, más adelante, el puente de opennodex en `packages/hydro`) habla con el motor solo a través de lo que está aquí. Lo que no está aquí es interno y puede cambiar sin aviso.
 
@@ -76,7 +76,7 @@ Cada corrida es una carpeta `<store>/<runId>/` con `run_manifest.json`, `case.sn
 {
   "runId": "20261201T153000-a1b2c3",
   "contract": "hidro",
-  "contractVersion": "0.19.0",
+  "contractVersion": "0.20.0",
   "engine": { "name": "nxh", "version": "0.1.0" },
   "op": "normal_depth",
   "status": "ok",
@@ -424,7 +424,8 @@ Lista las estaciones DGA más cercanas al `site` del caso, por variable (`pr` ll
 - **Cadena:** el caudal debe venir de la cuenca adoptada (`result.basin.source.runId`) y, si gobierna la estación, de la corrida `streamflow` adoptada y la obra del caudal adoptado (`result.<obra>.flows.runId`). Además, los insumos de cada etapa en el caso deben ser los mismos que guardó su corrida. Si algo no calza, la memoria sale como **BORRADOR** (en la portada y en el encabezado de cada página) con la lista de lo que falla: `chain_mismatch`, `chain_incomplete`, `stale_run`.
 - **Capítulos:** solo los que tienen corrida adoptada. Antecedentes (objeto, normativa, T y caudales, corridas con su justificación) · Cuenca (delimitación, mapa, morfometría) · Estación fluviométrica (registro, años válidos, cuantiles medios diarios) · Hidrología (método que gobierna, Tc por fórmula, cálculo por T, caudales por método) · Alcantarilla (geometría, He por control, curva He(Q)) o Puente (geometría, secciones, eje y revancha, reparto por subsección, socavación general, en pilas y en estribos) · Verificaciones normativas · Supuestos y alertas. Anexo A: todos los valores con método y fuente. Anexo B: insumos de cada corrida (copia del caso guardada con ella). Anexo C: integridad (runId, contrato, commit de koi-flow, SHA-256).
 - **Salida:** `memoria.docx` como archivo de la corrida (`result.files`), números con coma decimal. El mapa de la cuenca es un PNG del polígono, el cauce y el exutorio, con barra de escala y norte (la leyenda dice la escala).
-- `result.report`: corridas incluidas, capítulos, si la obra cumple y tamaño del archivo. `quality` es `verify` si es borrador o si alguna corrida lo es.
+- **Bloques (0.20.0):** la corrida deja además `memoria.blocks.json` (rol `report_blocks`) y cada figura como `figura-N.png` (rol `report_figure`): el mismo contenido de la memoria como bloques neutros, para que otro documento (la memoria de toda la obra, que arma opennodex) lleve estos capítulos sin releer las corridas ni recalcular. `{ schema: "hidro-report-blocks/1", name, structure, draft, issues[], compliant, engine, contract, runs[] { stage, runId, quality }, blocks[] }`. Cada bloque trae `part` (`cover`, `body` o `annex`) y `t`: `title`/`subtitle` `{ text }` · `h` (título numerado) y `hPlain` `{ level, text }` · `p`, `note`, `warn` `{ runs }` · `bullets` `{ items }` · `toc` · `table` `{ cols[] { head, w?, align? }, rows[][], caption, source, small }` · `image` `{ file, pxW, pxH, caption, widthCm }`. Un texto (`runs`, una celda, un ítem) es una cadena, `{ t, b?, i?, sub?, sup? }` o una lista de ambos. Los números van ya formateados (coma decimal).
+- `result.report`: corridas incluidas, capítulos, si la obra cumple, tamaño del archivo, `blocks` (el archivo de bloques) y `figures`. `quality` es `verify` si es borrador o si alguna corrida lo es.
 - **Alertas:** `chain_mismatch`, `chain_incomplete`, `stale_run`, `streamflow_unused`, `basin_manual`, `flows_manual`, `run_contract_version`, `run_koi_commit`.
 
 ### 4.10 `export_koi`
@@ -603,6 +604,8 @@ Una op que falla devuelve `{ "ok": false, "runId": "…", "status": "failed", "e
 
 ## 8. Registro de cambios
 
+- **0.20.0** (2026-12-18):
+  - `report` deja también `memoria.blocks.json` y sus figuras: la memoria hidráulica como bloques neutros para la memoria de la obra (§4.9). El DOCX no cambia.
 - **0.19.0** (2026-12-18):
   - `bridge`: distancias por planicie izquierda, cauce y planicie derecha (`sections[].lengths`), ponderadas por caudal como HEC-RAS; `Cc` y `Ce` por sección; más perfiles de caudal (`profiles` → `result.profiles`); `profile[].reach`; `deckWidth_m`. También en las secciones de `inputs.reach`. Sin esos campos el resultado no cambia.
   - Op `export_hecras` (§4.14), `nxh export hecras`, `hydro_export_hecras` y el botón del visor.

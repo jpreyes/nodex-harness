@@ -93,6 +93,22 @@ test("report: a consistent chain gives a DOCX with every runId and the checks, n
   const xml = parts["word/document.xml"].toString("utf8");
   for (const s of [df, br.runId, "Revancha bajo viga", "Verificaciones normativas", "Anexo C", "Hidrograma unitario sintético tipo Linsley", "180,00"]) assert.ok(xml.includes(s), `document has ${s}`);
   assert.ok(!parts["word/header1.xml"].toString().includes("BORRADOR"));
+
+  // the same content as neutral blocks, for the memoria of the whole obra
+  const dir = join(out.manifestPath, "..");
+  assert.equal(out.result.report.blocks, "memoria.blocks.json");
+  assert.ok(out.result.files.some((x) => x.role === "report_blocks" && x.file === "memoria.blocks.json"));
+  const b = JSON.parse(readFileSync(join(dir, "memoria.blocks.json"), "utf8"));
+  assert.equal(b.schema, "hidro-report-blocks/1");
+  assert.equal(b.draft, false);
+  assert.deepEqual(b.runs.map((r) => r.runId), [df, br.runId]);
+  assert.deepEqual([...new Set(b.blocks.map((x) => x.part))], ["cover", "body", "annex"]);
+  assert.deepEqual(b.blocks.filter((x) => x.t === "h" && x.level === 1).map((x) => x.text).slice(0, 2), ["Antecedentes", "Hidrología: caudal de diseño"]);
+  const tables = b.blocks.filter((x) => x.t === "table");
+  assert.ok(tables.length > 5 && tables.every((t) => t.rows.every((r) => r.length === t.cols.length)), "tables keep their columns");
+  assert.ok(JSON.stringify(tables).includes(br.runId), "the run that gave a table is named in its source");
+  // a table's caption and source are part of the table block, not blocks of their own
+  assert.equal(b.blocks.filter((x) => x.t === "note" && typeof x.runs === "string" && tables.some((t) => t.source === x.runs)).length, 0);
 });
 
 test("report: the structure built on another design_flow run is a broken chain → draft", async () => {
