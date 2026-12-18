@@ -225,6 +225,22 @@ const HEC18_ASSUMPTIONS = [
   "lecho no cohesivo, Sg = 2,65; velocidad de caída de Ferguson y Church (2004) en lugar de la Figura 6.8",
 ];
 
+/**
+ * The rest of a section's row for the output tables (HEC-RAS "Profile Output Table" and "Cross Section
+ * Output"): critical level, friction slope, flow area, top width, hydraulic radius, alpha, and area, top
+ * width, flow and velocity by zone. All from the profile row the solver returned; nothing is recomputed
+ * but the critical level, which the solver gives as a function of the section and the flow.
+ */
+function sectionTable(row, sec, ksec, Q, nivelCritico) {
+  const r = (v, d = 4) => (num(v) ? +v.toFixed(d) : null);
+  let crit = null;
+  try { const zc = nivelCritico(ksec?.pts ?? sec.pts, Q, ksec?.inef); crit = num(zc) ? r(zc, 3) : null; } catch { /* a section the solver cannot bracket: no critical level */ }
+  const z = zonesOf(row, sec.banks, Q);
+  const zone = (x) => (x.A > 0 ? { A: r(x.A, 3), W: r(x.W, 3), Q: r(x.Q, 3), V: r(x.Q / x.A, 3) } : null);
+  return { crit, Sf: r(row.Sf, 6), A: r(row.A, 3), W: r(row.B, 3), R: r(row.R, 3), alpha: r(row.alfa ?? 1, 3),
+    zones: { left: zone(z.left), channel: zone(z.channel), right: zone(z.right) } };
+}
+
 /** Areas, top widths and flows of a profile row by zone (left overbank, channel, right overbank); without banks it is all channel. */
 function zonesOf(row, banks, Q) {
   const z = { left: { A: 0, W: 0, Q: 0 }, channel: { A: 0, W: 0, Q: 0 }, right: { A: 0, W: 0, Q: 0 } };
@@ -386,7 +402,7 @@ export default {
     /** Same as flag, but a second message for the same code is appended (one alert per code, every case in it). */
     const flagMore = (code, message) => { const f = flags.find((x) => x.code === code); if (f) f.message += `; ${message}`; else flags.push({ code, message }); };
     const flows = flowsOf(caseData, casePath, w, flag);
-    const { ejeRemanso } = await importKoi("js/koi/hidraulica/remanso.js");
+    const { ejeRemanso, nivelCritico } = await importKoi("js/koi/hidraulica/remanso.js");
     const { nivelNormal } = await importKoi("js/koi/hidraulica/manning.js");
 
     const secs = [...w.sections].sort((a, b) => a.station - b.station);
@@ -482,7 +498,8 @@ export default {
       if (hec18 && hec18.approach == null) flag("hec18_no_approach", "HEC-18: el puente es la primera sección del tramo; la sección de aproximación es la del puente");
       cases.push({ kind, T, Q, wse, energy: at.E, velocity: at.V, froude: at.Fr, alpha: at.alfa, split, depth: wse - zInv, regime: pr.regimen, pressure: pr.regimen !== "libre" ? pr : null,
         freeboard, tailwater: prof.perfil[prof.perfil.length - 1].WSE, ...(others.length ? { otherBridges } : {}),
-        profile: prof.perfil.map((p, i) => ({ station: p.station, name: p.nombre, bed: zMin(secs[i].pts), wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr })),
+        profile: prof.perfil.map((p, i) => ({ station: p.station, name: p.nombre, bed: zMin(secs[i].pts), wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr,
+          ...sectionTable(p, secs[i], kSections[i], Q, nivelCritico) })),
         strips: gen.map((g) => ({ s0: +g.s0.toFixed(2), s1: +g.s1.toFixed(2), h: g.h, q: g.q, zBed: g.zBed, sLL: g.sLL, sNeill: g.sNeill })),
         generalMaxLL: Math.max(...gen.map((g) => g.sLL)), generalMaxNeill: bed.cohesive ? null : Math.max(...gen.map((g) => g.sNeill)), piers, abutments: abut,
         ...(hecras ? { hecras } : {}), ...(hec18 ? { hec18 } : {}) });

@@ -3,127 +3,215 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nxh · cuenca, tramo, terreno y estructura</title>
+<title>nxh · hidrología e hidráulica</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
 <style>
-  :root { --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6573; --line: #d9dee5;
-          --accent: #0b5cad; --warn: #a15c00; --warn-bg: #fff4e0; --bad: #b3261e; --ok: #1e7a3a; }
+  /* A desktop tool, not a web page: one fixed window, system font at 12 px, grey chrome, square controls,
+     property-sheet panels, grid tables, a toolbar ordered like HEC-RAS (geometry, flows, plan, results),
+     a docked output pane and a status bar. Nothing scrolls but the panels. */
+  :root { --bg: #f3f3f3; --panel: #fbfbfb; --ink: #1a1a1a; --muted: #5f6368; --line: #c9c9c9; --soft: #e5e5e5; --chrome: #ececec;
+          --accent: #005fb8; --accent-ink: #ffffff; --sel: #cce4f7; --warn: #8a5300; --warn-bg: #fff4d6; --bad: #b3261e; --ok: #0f6b33; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
-  #app { display: flex; height: 100%; }
-  #side { width: 380px; min-width: 300px; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 14px 16px 24px; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 12px/1.35 "Segoe UI", "Segoe UI Variable", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  #titlebar, #toolbar, #statusbar, .dock-tabs, .seg, h2, .panel-head { user-select: none; -webkit-user-select: none; }
+  #titlebar { display: flex; align-items: baseline; gap: 10px; padding: 5px 10px 4px; background: #fff; border-bottom: 1px solid var(--soft); min-height: 28px; white-space: nowrap; overflow: hidden; }
+  #titlebar .app { font-weight: 700; color: var(--accent); letter-spacing: .02em; }
+  h1 { font-size: 13px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+  #sub { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  #toolbar { display: flex; align-items: stretch; gap: 2px; padding: 3px 6px; background: var(--chrome); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  #toolbar .grp { display: flex; align-items: stretch; gap: 2px; padding: 0 6px 0 0; margin-right: 6px; border-right: 1px solid var(--line); }
+  #toolbar .grp:last-child { border-right: 0; }
+  #toolbar .cap { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); text-align: center; padding: 0 1px; }
+  #toolbar button { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 10px 4px 7px; background: transparent; color: var(--ink); border: 1px solid transparent; border-radius: 3px; font-size: 12px; white-space: nowrap; }
+  #toolbar button svg { width: 20px; height: 20px; flex: none; }
+  #toolbar button:hover { background: #fff; border-color: var(--line); }
+  #toolbar button.on { background: var(--sel); border-color: #7ab3e0; color: #003e7a; font-weight: 600; }
+  #msg:empty { display: none; }
+  #msg { border-bottom: 1px solid var(--line); cursor: default; }
+  #msg .msg { margin: 0; border-radius: 0; padding: 5px 10px; }
+  #work { flex: 1; display: flex; min-height: 0; }
+  #side { width: 400px; min-width: 260px; max-width: 70vw; overflow-y: auto; background: var(--panel); padding: 0 8px 14px; scrollbar-width: thin; }
+  #vsplit { width: 5px; cursor: col-resize; background: var(--chrome); border-left: 1px solid var(--line); border-right: 1px solid var(--line); flex: none; }
+  #hsplit { height: 5px; cursor: row-resize; background: var(--chrome); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); flex: none; display: none; }
+  #vsplit:hover, #hsplit:hover, body.dragging #vsplit, body.dragging #hsplit { background: #bcd7f0; }
+  body.dragging { cursor: grabbing; } body.dragging * { user-select: none !important; }
+  .panel-head { position: sticky; top: 0; z-index: 5; margin: 0 -8px 6px; padding: 5px 8px; background: var(--chrome); border-bottom: 1px solid var(--line); font-weight: 600; }
   #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #map { flex: 1; min-height: 240px; }
-  #charts { display: none; height: 320px; border-top: 1px solid var(--line); background: var(--panel); overflow: auto; }
-  #charts.on { display: flex; gap: 0; }
-  #charts > div { flex: 1; min-width: 0; padding: 6px 10px; overflow: auto; }
-  #charts > div + div { border-left: 1px solid var(--line); }
-  #charts h3 { font-size: 12px; margin: 2px 0 4px; color: var(--muted); }
-  #charts svg { display: block; max-width: 100%; height: auto; }
-  .tabs { display: flex; gap: 4px; margin: 10px 0 4px; }
-  .tabs button { flex: 1; margin: 0; background: #fff; color: var(--accent); }
-  .tabs button.on { background: var(--accent); color: #fff; }
+  #map { flex: 1; min-height: 140px; }
+  #charts { display: none; height: 320px; flex: none; background: #fff; }
+  #charts.on { display: flex; }
+  #charts.on ~ #hsplit, #main.docked #hsplit { display: block; }
+  #charts > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #charts > div + div { border-left: 1px solid var(--line); flex: 1.25; }
+  body[data-view=results] #charts > div:first-child { flex: .75; }
+  body[data-view=results] #charts > div + div { flex: 2; }
+  .dock-tabs { display: flex; align-items: center; gap: 0; background: var(--chrome); border-bottom: 1px solid var(--line); padding: 0 4px; min-height: 25px; white-space: nowrap; overflow: hidden; }
+  .dock-tabs .dtab { padding: 4px 10px; border: 1px solid transparent; border-bottom: 0; margin-top: 2px; cursor: default; color: var(--muted); }
+  .dock-tabs .dtab.on { background: #fff; border-color: var(--line); color: var(--ink); font-weight: 600; margin-bottom: -1px; padding-bottom: 5px; }
+  .dock-tabs .dtab:hover:not(.on) { color: var(--ink); }
+  .dock-tabs .ttl { margin-left: 8px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  .dock-tabs .sp { flex: 1; }
+  .dock-tabs select, .dock-tabs button { margin: 0 0 0 4px; }
+  .dock-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; scrollbar-width: thin; }
+  .dock-body svg { display: block; max-width: 100%; height: auto; }
+  #charts h3 { display: none; }
+  #statusbar { display: flex; gap: 14px; padding: 2px 10px; background: var(--chrome); border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; min-height: 20px; }
+  #statusbar .sp { flex: 1; } #statusbar b { color: var(--ink); font-weight: 600; }
+  .tabs { display: none; }
   .mode { display: none; }
   .mode.on { display: block; }
-  input[type=number], input[type=text], select.inl { border: 1px solid var(--line); border-radius: 5px; padding: 4px 5px; font: inherit; width: 100%; background: #fff; color: var(--ink); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; align-items: end; }
-  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 8px; align-items: end; }
-  .grid2 label, .grid3 label, label.blk { font-size: 12px; color: var(--muted); display: block; }
-  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  /* controls */
+  select, textarea, button, input { font: inherit; }
+  input[type=number], input[type=text], select, select.inl, textarea { border: 1px solid #adadad; border-radius: 2px; padding: 2px 4px; width: 100%; background: #fff; color: var(--ink); min-height: 22px; }
+  input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+  input[type=number] { text-align: right; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+  input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=checkbox] { vertical-align: -2px; margin: 0 4px 0 0; }
+  textarea { min-height: 54px; resize: vertical; }
+  button { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 3px; padding: 3px 12px; min-height: 23px; cursor: default; margin-top: 5px; }
+  button:hover { filter: brightness(1.08); }
+  button.secondary, button.small.secondary { background: linear-gradient(#fff, #f1f1f1); color: var(--ink); border-color: #adadad; }
+  button.secondary:hover { border-color: var(--accent); filter: none; background: #e9f3fc; }
+  button.small { padding: 2px 8px; min-height: 21px; }
+  button.on, button.small.on { background: var(--sel); border-color: #7ab3e0; color: #003e7a; }
+  button:disabled { opacity: .5; }
+  .seg { display: flex; margin: 6px 0 2px; }
+  .seg button { flex: 1; margin: 0; border-radius: 0; background: linear-gradient(#fff, #f1f1f1); color: var(--ink); border-color: #adadad; margin-left: -1px; padding: 3px 4px; }
+  .seg button:first-child { margin-left: 0; border-radius: 3px 0 0 3px; } .seg button:last-child { border-radius: 0 3px 3px 0; }
+  .seg button.on { background: var(--sel); border-color: #7ab3e0; color: #003e7a; font-weight: 600; position: relative; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; align-items: end; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px 8px; align-items: end; }
+  .grid2 label, .grid3 label, label.blk, label { font-size: 11px; color: var(--muted); display: block; }
+  label.small { display: block; color: var(--ink); }
+  .row { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .row button { margin-top: 4px; }
-  button.small { padding: 4px 8px; font-size: 12px; }
-  button.on { background: #0a3f78; border-color: #0a3f78; color: #fff; }
-  table.list td, table.list th { font-size: 12px; padding: 3px 4px; border-bottom: 1px solid #eef0f3; text-align: left; }
-  table.list tr.sel { background: #e8f1fb; }
-  table.list tr { cursor: pointer; }
-  table.pts input { width: 80px; }
-  .src { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 600; }
+  /* property-sheet captions */
+  h2 { font-size: 11px; font-weight: 600; color: var(--ink); margin: 10px -8px 6px; padding: 3px 8px; background: var(--chrome); border-top: 1px solid var(--soft); border-bottom: 1px solid var(--soft); }
+  .box { border: 1px solid var(--line); border-radius: 2px; padding: 6px 8px; margin: 6px 0; background: #fff; }
+  fieldset.gb { border: 1px solid var(--line); border-radius: 2px; margin: 8px 0 0; padding: 4px 8px 8px; background: #fff; min-width: 0; }
+  fieldset.gb > legend { padding: 0 4px; font-weight: 600; font-size: 11px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 11.5px; }
+  /* tables */
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 2px 0; border-bottom: 1px solid #ededed; vertical-align: top; }
+  td.v { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-left: 8px; }
+  table.list td, table.list th { font-size: 11.5px; padding: 2px 5px; border: 1px solid var(--soft); text-align: left; }
+  table.list th, table.grid th { background: var(--chrome); font-weight: 600; position: sticky; top: 0; }
+  table.list tr.sel td, table.grid tr.sel td { background: var(--sel); }
+  table.list tr:hover td { background: #eef6fd; }
+  table.list tr.sel:hover td { background: var(--sel); }
+  table.pts input { width: 100%; min-width: 54px; border-color: transparent; border-radius: 0; background: transparent; }
+  table.pts td { padding: 0; }
+  table.pts input:focus { background: #fff; }
+  table.grid { font-variant-numeric: tabular-nums; font-size: 11.5px; }
+  table.grid th, table.grid td { border: 1px solid var(--soft); padding: 2px 6px; text-align: right; white-space: nowrap; }
+  table.grid th { z-index: 1; vertical-align: bottom; white-space: normal; line-height: 1.15; }
+  table.grid th small { display: block; font-weight: 400; color: var(--muted); }
+  table.grid td:first-child, table.grid th:first-child, table.grid td.l, table.grid th.l { text-align: left; }
+  table.grid tbody tr:hover td { background: #eef6fd; }
+  table.grid tr.sel:hover td { background: var(--sel); }
+  table.grid tr.brk td { border-top: 2px solid var(--line); }
+  table.layers td { font-size: 11.5px; padding: 2px 3px; border-bottom: 1px solid #ededed; }
+  table.layers tr.off td { color: var(--muted); }
+  .xsed { display: grid; grid-template-columns: 150px 1fr; gap: 8px; align-items: start; }
+  .xsed .ptwrap { border: 1px solid var(--line); background: #fff; max-height: 46vh; overflow: auto; scrollbar-width: thin; }
+  .xsnav { display: flex; gap: 4px; align-items: center; margin: 6px 0; }
+  .xsnav select { flex: 1; } .xsnav button { margin: 0; padding: 2px 7px; }
+  .kvl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; font-variant-numeric: tabular-nums; }
+  .kvl div:nth-child(even) { text-align: right; }
+  .src { display: inline-block; padding: 0 5px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
   .src.dem, .src.project_dem { background: #fff4e0; color: var(--warn); }
   .src.survey { background: #e3f4e8; color: var(--ok); }
   .src.hecras { background: #efe6fb; color: #6a2bb5; }
   .src.manual { background: #e8f1fb; color: var(--accent); }
   .src.terrain { background: #dff6f4; color: #00756c; }
-  table.layers td { font-size: 12px; padding: 2px 3px; border-bottom: 1px solid #eef0f3; }
-  table.layers tr.off td { color: var(--muted); }
-  .step { font-weight: 700; color: var(--accent); }
   .src.none { background: #eef0f3; color: var(--muted); }
-  .box { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; }
+  .step { font-weight: 700; color: var(--accent); }
   .arrow { color: #ffef5a; font-size: 18px; text-shadow: 0 0 3px #000; line-height: 18px; }
   .stlab { background: rgba(0,0,0,.55); color: #fff; border: 0; box-shadow: none; font-size: 11px; padding: 0 4px; }
   .vtx { width: 12px; height: 12px; border-radius: 50%; background: #ffef5a; border: 2px solid #222; }
   .end { width: 10px; height: 10px; border-radius: 2px; background: #fff; border: 2px solid #0b5cad; }
   .ctr { width: 12px; height: 12px; border-radius: 50%; background: #0b5cad; border: 2px solid #fff; }
-  h1 { font-size: 16px; margin: 0 0 2px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 6px; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  select, textarea, button { font: inherit; }
-  select, textarea { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: #fff; color: var(--ink); }
-  textarea { min-height: 72px; resize: vertical; }
-  button { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; padding: 7px 12px; cursor: pointer; margin-top: 6px; }
-  button.secondary { background: #fff; color: var(--accent); }
-  button:disabled { opacity: .5; cursor: default; }
-  table { width: 100%; border-collapse: collapse; }
-  td { padding: 3px 0; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-  td.v { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-left: 8px; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 2px; font-size: 11px; font-weight: 600; }
   .badge.ok { background: #e3f4e8; color: var(--ok); }
   .badge.verify { background: var(--warn-bg); color: var(--warn); }
   .badge.failed { background: #fde8e6; color: var(--bad); }
-  .flag { background: var(--warn-bg); border-left: 3px solid var(--warn); padding: 6px 8px; margin: 6px 0; border-radius: 4px; font-size: 13px; }
-  .flag b { display: block; font-size: 12px; color: var(--warn); }
-  .msg { padding: 8px; border-radius: 6px; margin: 8px 0; font-size: 13px; }
+  .flag { background: var(--warn-bg); border-left: 3px solid var(--warn); padding: 4px 8px; margin: 5px 0; font-size: 11.5px; }
+  .flag b { display: block; font-size: 11px; color: var(--warn); }
+  .msg { padding: 6px 8px; margin: 6px 0; font-size: 12px; }
   .msg.err { background: #fde8e6; color: var(--bad); }
-  .msg.info { background: #e8f1fb; color: var(--accent); }
+  .msg.info { background: #e8f1fb; color: #003e7a; }
   .msg.ok { background: #e3f4e8; color: var(--ok); }
-  .dem { margin-top: 4px; padding: 3px 8px; border-radius: 4px; font-weight: 600; font-size: 12px; display: inline-block; }
+  .dem { margin-top: 4px; padding: 2px 8px; border-radius: 2px; font-weight: 600; font-size: 11.5px; display: inline-block; }
   .dem.glo { background: #e8f1fb; color: var(--accent); }
   .dem.proj { background: #fff4e0; color: var(--warn); }
-  .pick { border: 1px solid var(--accent); border-radius: 6px; padding: 8px; background: #f3f8fe; }
-  .legend { background: rgba(255,255,255,.92); padding: 6px 8px; border-radius: 6px; font-size: 12px; line-height: 1.5; color: #1b1f24; }
-  .legend i { display: inline-block; width: 22px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
-  #busy { position: fixed; inset: 0; background: rgba(15, 20, 30, .45); display: none; align-items: center; justify-content: center; z-index: 2000; }
-  #busy .box { background: #fff; padding: 18px 22px; border-radius: 10px; max-width: 360px; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
-  .spinner { width: 28px; height: 28px; border: 3px solid #cfd8e3; border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 10px; animation: spin 1s linear infinite; }
+  .pick { border: 1px solid var(--accent); border-radius: 2px; padding: 6px 8px; background: #f3f8fe; }
+  .legend { background: rgba(255,255,255,.94); padding: 5px 8px; border-radius: 2px; font-size: 11.5px; line-height: 1.5; color: #1b1f24; }
+  .legend i { display: inline-block; width: 22px; vertical-align: middle; margin-right: 6px; border-radius: 1px; }
+  #busy { position: fixed; inset: 0; background: rgba(20, 20, 20, .35); display: none; align-items: center; justify-content: center; z-index: 2000; }
+  #busy .box { background: #fff; padding: 16px 22px; border-radius: 4px; max-width: 360px; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,.3); border: 1px solid #999; }
+  .spinner { width: 24px; height: 24px; border: 3px solid #d0d0d0; border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 10px; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (max-width: 760px) { #app { flex-direction: column-reverse; } #side { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); } }
-  /* narrow panes (the desktop app's side browser, ~500-700 px, and phones from 360 px): nothing on the map overlaps.
+  /* the view decides which groups of the structure panel show (the inputs of the others stay in the page) */
+  body[data-view=geom] #modeStruct [data-g]:not([data-g~=geom]),
+  body[data-view=flow] #modeStruct [data-g]:not([data-g~=flow]),
+  body[data-view=plan] #modeStruct [data-g]:not([data-g~=plan]),
+  body[data-view=results] #modeStruct [data-g]:not([data-g~=results]) { display: none; }
+  /* narrow panes (the desktop app's floating window, ~500-700 px, and phones from 360 px): nothing on the map overlaps.
      app.js sets #map.narrow (< 640 px) and --mapw: the legend folds under the layer control, the DEM label shortens,
      the DEM label and the attribution share the bottom row (at most 44 % and 46 % of the map), the side panel hides. */
-  .maptool { margin: 0; width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; background: #fff; color: var(--ink); border: 2px solid rgba(0,0,0,.2); border-radius: 4px; background-clip: padding-box; }
+  .maptool { margin: 0; width: 34px; height: 34px; min-height: 0; padding: 0; font-size: 18px; line-height: 1; background: #fff; color: var(--ink); border: 2px solid rgba(0,0,0,.2); border-radius: 4px; background-clip: padding-box; }
   body.side-off #side { display: none; }
-  .legend-fold summary { cursor: pointer; font-weight: 600; }
+  body.side-off #vsplit { display: none; }
+  .legend-fold summary { cursor: default; font-weight: 600; }
   .legend-fold:not([open]) { padding: 3px 8px; }
   .leaflet-control-attribution { max-width: calc(var(--mapw, 100vw) * .46); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .leaflet-control-attribution:hover { white-space: normal; }
   #demBox { max-width: calc(var(--mapw, 100vw) * .44); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #map.narrow .leaflet-control-layers-expanded { max-height: 60vh; overflow: auto; }
-  .tabs { flex-wrap: wrap; }
-  .tabs button { min-width: 0; padding: 6px 4px; }
+  .leaflet-container { font: inherit; }
   #busy .box { max-width: min(360px, calc(100vw - 32px)); }
+  @media (max-width: 900px) { #toolbar .cap { display: none; } #toolbar button { padding: 4px 7px 4px 5px; } }
   @media (max-width: 760px) {
-    #side { min-width: 0; padding: 10px 12px 18px; }
-    #map { min-height: 160px; }
-    #charts { height: 45%; }
+    #work { flex-direction: column-reverse; }
+    #side { width: 100% !important; max-width: none; height: 46%; min-width: 0; border-top: 1px solid var(--line); }
+    #vsplit { display: none; }
+    #toolbar button span { display: none; }
+    #sub { display: none; }
+    #map { min-height: 120px; }
+    #charts { height: 42% !important; }
     #charts.on { flex-direction: column; }
     #charts > div + div { border-left: 0; border-top: 1px solid var(--line); }
     .grid3 { grid-template-columns: 1fr 1fr; }
+    .xsed { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
 <div id="app">
-  <aside id="side">
-    <h1 id="title">Cargando…</h1>
-    <div id="sub" class="muted small"></div>
-    <div id="msg"></div>
-    <div class="tabs" role="tablist">
-      <button id="tabBasin" class="on" data-mode="basin">Cuenca</button>
-      <button id="tabReach" data-mode="reach">Tramo</button>
-      <button id="tabTerrain" data-mode="terrain">Terreno</button>
-      <button id="tabStruct" data-mode="struct">Estructura</button>
+  <header id="titlebar"><span class="app">nxh</span><h1 id="title">Cargando…</h1><span id="sub" class="muted small"></span></header>
+  <nav id="toolbar" role="toolbar" aria-label="Espacios de trabajo">
+    <div class="grp"><span class="cap">Estudio</span>
+      <button id="tabBasin" class="on" data-view="basin" title="Cuenca: red del DEM, exutorio y cuenca aportante"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 6l4-3 5 2 5-2v11l-5 3-5-2-4 2z"/><path d="M10 6c-2 2 1 3 0 5s-2 2-2 4" stroke="#0a6fd6"/></svg><span>Cuenca</span></button>
+      <button id="tabTerrain" data-view="terrain" title="Terreno: superficie del cauce desde un plano CAD"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 16l5-9 3 5 2-3 6 7z"/><path d="M4 12h3M9 9h4" stroke="#8a5300"/></svg><span>Terreno</span></button>
     </div>
+    <div class="grp"><span class="cap">Hidráulica</span>
+      <button id="tabGeom" data-view="geom" title="Datos geométricos: eje, secciones transversales, puente o alcantarilla"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 5l4 8h8l4-8" stroke="#6b4f2a"/><path d="M4.5 10h11" stroke="#0a6fd6"/><path d="M6 13v4M14 13v4" stroke-dasharray="2 2"/></svg><span>Geometría</span></button>
+      <button id="tabFlow" data-view="flow" title="Caudales permanentes y condiciones de borde"><svg viewBox="0 0 20 20" fill="none" stroke="#0a6fd6" stroke-width="1.6"><path d="M2 7c3-3 5 3 8 0s5 3 8 0M2 13c3-3 5 3 8 0s5 3 8 0"/></svg><span>Caudales</span></button>
+      <button id="tabPlan" data-view="plan" title="Plan: geometría más caudales; calcular y adoptar"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="14" height="14" rx="1"/><path d="M8 7l5 3-5 3z" fill="#0f6b33" stroke="#0f6b33"/></svg><span>Plan</span></button>
+      <button id="tabResults" data-view="results" title="Resultados: tablas, perfil, secciones y mancha de inundación"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="3" width="15" height="14"/><path d="M2.5 7.5h15M2.5 12h15M8 3v14"/></svg><span>Resultados</span></button>
+    </div>
+    <div class="grp">
+      <button id="tabImport" data-toggle="import" title="Importar KMZ/KML/shape, levantamiento o modelo HEC-RAS"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 3v9M6.5 8.5L10 12l3.5-3.5M3 14v3h14v-3"/></svg><span>Importar</span></button>
+    </div>
+  </nav>
+  <div id="msg" title="Clic para cerrar"></div>
+  <div id="work">
+  <aside id="side">
+    <div class="panel-head" id="sideTitle">Cuenca</div>
     <details id="importBox" class="box small"><summary><b>Importar KMZ/KML/shape, levantamiento o HEC-RAS</b></summary><div id="importBody"></div></details>
 
     <section id="modeBasin" class="mode on">
@@ -156,15 +244,24 @@
     <section id="modeTerrain" class="mode"></section>
     <section id="modeStruct" class="mode"></section>
   </aside>
+  <div id="vsplit" title="Arrastre para cambiar el ancho del panel"></div>
   <div id="main">
     <div id="map"></div>
-    <div id="charts"><div><h3 id="xsTitle">Sección transversal</h3><div id="xsChart"></div></div><div><h3 id="lpTitle">Perfil longitudinal</h3><div id="lpChart"></div></div></div>
+    <div id="hsplit" title="Arrastre para cambiar el alto del panel inferior"></div>
+    <div id="charts">
+      <div><div class="dock-tabs"><span class="dtab on">Sección transversal</span><span class="ttl" id="xsTitle"></span></div><div class="dock-body" id="xsChart"></div></div>
+      <div><div class="dock-tabs" id="dockTabs"></div><span id="lpTitle" hidden></span>
+        <div class="dock-body" id="lpChart"></div><div class="dock-body" id="tblSummary" hidden></div><div class="dock-body" id="tblDetail" hidden></div><div class="dock-body" id="tblNotes" hidden></div></div>
+    </div>
   </div>
+  </div>
+  <footer id="statusbar"><span id="stView">Cuenca</span><span id="stRun"></span><span id="stDirty"></span><span class="sp"></span><span id="stCoord"></span></footer>
 </div>
 <div id="busy"><div class="box"><div class="spinner"></div><div id="busyText">Calculando la cuenca…</div><div id="busyTime" class="muted small"></div></div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
 <script src="/app.js"></script>
+<script src="/shell.js"></script>
 <script type="module" src="/reach.js"></script>
 <script type="module" src="/terrain.js"></script>
 </body>

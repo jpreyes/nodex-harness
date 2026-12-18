@@ -384,7 +384,7 @@ function runsBox() {
   const secs = R?.sections() ?? [];
   const only = el("input", { type: "checkbox" });
   box.append(el("h2", {}, el("span", { class: "step" }, "8 "), "Secciones desde la superficie"));
-  if (!secs.length) box.append(el("div", { class: "msg info" }, "El tramo no tiene secciones: trácelas en el modo Tramo (eje y secciones) y vuelva aquí."));
+  if (!secs.length) box.append(el("div", { class: "msg info" }, "El tramo no tiene secciones: trácelas en Geometría ▸ Eje y tramo y vuelva aquí."));
   else {
     const cm = select([["surface", "toda la línea desde la superficie (plano + base)"], ["splice", "solo el cauce del plano; fuera, la sección existente"]], o.cutMode);
     cm.addEventListener("change", () => { o.cutMode = cm.value; render(); });

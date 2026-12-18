@@ -105,6 +105,17 @@ test("bridge op: n by subsection (overbanks rougher than the channel) raises the
   assert.ok(c.wse > a.result.cases[0].wse, "rougher overbanks → higher water at the bridge");
   assert.ok(c.alpha > 1 && Math.abs(c.split.reduce((s, x) => s + x.Q, 0) - 180) < 1e-6);
   assert.ok(c.split.find((x) => x.zone === "channel").V > c.split.find((x) => x.zone === "left").V);
+  // each profile row is a section output table: area, top width, friction slope, critical level and the split by zone
+  for (const p of c.profile) {
+    assert.ok(p.A > 0 && p.W > 0 && p.R > 0 && p.Sf > 0 && p.alpha >= 1, JSON.stringify(p));
+    assert.ok(p.crit > p.bed && p.crit < p.energy, "critical level between the bed and the energy line");
+    const z = [p.zones.left, p.zones.channel, p.zones.right].filter(Boolean);
+    assert.ok(Math.abs(z.reduce((s, x) => s + x.Q, 0) - 180) < 0.05, "the zones carry the whole flow");
+    assert.ok(Math.abs(z.reduce((s, x) => s + x.A, 0) - p.A) < 0.05 * p.A, "and add up to the flow area");
+    assert.ok(Math.abs(p.zones.channel.V - p.zones.channel.Q / p.zones.channel.A) < 0.01);
+  }
+  // subcritical here: the water is above the critical level
+  assert.ok(c.profile.every((p) => p.Fr >= 1 || p.wse > p.crit));
   const bad = await run("bridge", writeCase(d, caseOf({ ...base, n: comp.n }), "bad.hidro.json"));
   assert.equal(bad.ok, false);
   assert.match(JSON.stringify(bad.error), /banks/);

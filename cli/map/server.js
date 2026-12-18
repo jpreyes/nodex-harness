@@ -24,6 +24,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const STATIC = {
   "/": { file: "page.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "/shell.js": { file: "shell.js", type: "text/javascript; charset=utf-8" },
   "/reach.js": { file: "reach.js", type: "text/javascript; charset=utf-8" },
   "/terrain.js": { file: "terrain.js", type: "text/javascript; charset=utf-8" },
   "/geo.js": { file: "../../engine/src/reach/geo.js", type: "text/javascript; charset=utf-8" },
