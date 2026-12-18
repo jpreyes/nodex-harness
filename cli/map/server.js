@@ -300,7 +300,7 @@ export function startMapServer({ casePath, port = 0, host = "127.0.0.1", log = (
       const url = new URL(req.url, `http://${req.headers.host}`);
       if (url.pathname.startsWith("/api/")) {
         const out = await api(req, url);
-        if (out?.__binary) return send(200, out.__binary.type, out.__binary.bytes);
+        if (out?.__binary) return send(200, out.__binary.type, out.__binary.bytes, out.__binary.name ? { "Content-Disposition": `attachment; filename="${out.__binary.name.replace(/[^A-Za-z0-9._-]/g, "_")}"` } : {});
         return sendJson(200, out);
       }
       const st = req.method === "GET" ? STATIC[url.pathname] : null;

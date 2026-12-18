@@ -45,6 +45,8 @@
   #charts.on ~ #hsplit, #main.docked #hsplit { display: block; }
   #charts > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #charts > div + div { border-left: 1px solid var(--line); flex: 1.25; }
+  a.dl { display: inline-block; padding: 2px 8px; border: 1px solid var(--line, #b9bec6); border-radius: 2px; background: #fff; color: inherit; text-decoration: none; font-size: 11px; }
+  a.dl:hover { background: #e8f0fe; }
   body[data-view=results] #charts > div:first-child { flex: .75; }
   body[data-view=results] #charts > div + div { flex: 2; }
   .dock-tabs { display: flex; align-items: center; gap: 0; background: var(--chrome); border-bottom: 1px solid var(--line); padding: 0 4px; min-height: 25px; white-space: nowrap; overflow: hidden; }

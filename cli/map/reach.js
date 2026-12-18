@@ -12,6 +12,12 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const SRC_LABEL = { dem: "DEM (solo trazado)", project_dem: "DEM del proyecto", survey: "levantamiento", terrain: "superficie CAD", hecras: "HEC-RAS", manual: "manual" };
 const COLORS = { dem: "#ff9f0a", project_dem: "#ffb340", survey: "#34c759", terrain: "#00c7be", hecras: "#bf5af2", manual: "#0a84ff", none: "#c7c7cc" };
 const CASE_COLORS = { design: "#0a5cff", verification: "#8e24aa" };
+const EXTRA_COLORS = ["#00838f", "#ef6c00", "#2e7d32", "#ad1457", "#5d4037", "#455a64"];
+/** Every flow profile of a bridge run: design, verification and the informative ones (result.profiles). */
+const allCases = (res) => [...(res?.cases ?? []), ...(res?.profiles ?? [])];
+const colorOf = (c, list) => CASE_COLORS[c.kind] ?? EXTRA_COLORS[Math.max(0, list.filter((x) => x.kind === "extra").indexOf(c)) % EXTRA_COLORS.length];
+const dashOf = (c) => (c.kind === "design" ? "" : c.kind === "verification" ? "6 3" : "3 2");
+const caseName = (c) => (c.kind === "extra" ? c.name : `${c.kind === "design" ? "diseño" : "verificación"}${c.T != null ? ` T=${c.T}` : ""}`);
 
 let mode = "basin";
 let R = null;          // GET /api/reach
@@ -32,6 +38,7 @@ let detCase = 0;       // flow case of the detail table and of the critical leve
 let ptsDraft = null;   // { id, rows, touched }: the station–elevation grid being edited
 const fd = {};         // unsaved fields of the structure forms, by data-k (kept across view changes)
 let structDirty = false;
+let lastExport = null;  // POST /api/export/hecras of this session
 let fitted = false;    // the map is fitted to the reach the first time a reach mode opens
 
 const layers = { flood: L.layerGroup().addTo(map), gis: L.layerGroup().addTo(map), reach: L.layerGroup().addTo(map), secs: L.layerGroup().addTo(map), edit: L.layerGroup().addTo(map) };
@@ -223,7 +230,7 @@ function floodCase() {
   const cs = floodData.cases;
   return floodShow === "auto" ? cs.find((c) => c.kind === "design") ?? cs[0] : cs[Number(floodShow)] ?? null;
 }
-const kindLabel = (c) => `${c.kind === "design" ? "diseño" : "verificación"}${c.T != null ? ` T=${c.T}` : ""}`;
+const kindLabel = (c) => caseName(c);
 
 function drawFlood() {
   layers.flood.clearLayers();
@@ -379,14 +386,14 @@ const path = (pts, x, y) => pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed
 function caseWse(st) {
   const res = runDetail?.result;
   if (!res || runDetail.op !== "bridge") return [];
-  return (res.cases ?? []).map((c) => ({ kind: c.kind, T: c.T, wse: c.profile?.find((p) => Math.abs(p.station - st) < 0.01)?.wse ?? null })).filter((c) => c.wse != null);
+  return allCases(res).map((c, k, L) => ({ kind: c.kind, T: c.T, label: caseName(c), color: colorOf(c, L), dash: dashOf(c), wse: c.profile?.find((p) => Math.abs(p.station - st) < 0.01)?.wse ?? null })).filter((c) => c.wse != null);
 }
 
 /** The profile row of a section (by station) in a flow case of the selected bridge run. */
 function rowOf(st, k) {
   const res = runDetail?.result;
   if (!res || runDetail.op !== "bridge" || !Number.isFinite(st)) return null;
-  return res.cases?.[k]?.profile?.find((p) => Math.abs(p.station - st) < 0.01) ?? null;
+  return allCases(res)[k]?.profile?.find((p) => Math.abs(p.station - st) < 0.01) ?? null;
 }
 
 function renderXS() {
@@ -410,8 +417,8 @@ function renderXS() {
   wses.forEach((c, k) => {
     // labels alternate sides so close levels do not overlap
     const lx = k % 2 ? f.x(pts[0].s) + 4 : f.x(pts[pts.length - 1].s) - 4;
-    root.append(sv("line", { x1: f.x(pts[0].s), x2: f.x(pts[pts.length - 1].s), y1: f.y(c.wse), y2: f.y(c.wse), stroke: CASE_COLORS[c.kind], "stroke-width": 1.6, "stroke-dasharray": c.kind === "design" ? "" : "5 3" }));
-    root.append(sv("text", { x: lx, y: f.y(c.wse) - 3, "font-size": 10, "text-anchor": k % 2 ? "start" : "end", fill: CASE_COLORS[c.kind] }, `${c.kind === "design" ? "diseño" : "verificación"} T=${c.T}: ${nf(c.wse, 2)} m`));
+    root.append(sv("line", { x1: f.x(pts[0].s), x2: f.x(pts[pts.length - 1].s), y1: f.y(c.wse), y2: f.y(c.wse), stroke: c.color, "stroke-width": 1.6, "stroke-dasharray": c.dash }));
+    root.append(sv("text", { x: lx, y: f.y(c.wse) - 3, "font-size": 10, "text-anchor": k % 2 ? "start" : "end", fill: c.color }, `${c.label}: ${nf(c.wse, 2)} m`));
   });
   // critical level of the case chosen in the dock (runs that record it)
   const cr = rowOf(s.station, detCase)?.crit;
@@ -458,8 +465,8 @@ function renderLP() {
   const [W, H] = chartSize(box), root = svg(W, H);
   const bed = withPts.map((s) => [s.station, zMin(s.pts)]);
   const series = [];
-  if (res && runDetail.op === "bridge") for (const c of res.cases ?? []) {
-    series.push({ kind: c.kind, T: c.T, wse: c.profile.map((p) => [p.station, p.wse]), energy: c.profile.map((p) => [p.station, p.energy]), bed: c.profile.map((p) => [p.station, p.bed]).filter((p) => Number.isFinite(p[1])) });
+  if (res && runDetail.op === "bridge") for (const c of allCases(res)) {
+    series.push({ kind: c.kind, T: c.T, label: caseName(c), color: colorOf(c, allCases(res)), dash: dashOf(c), wse: c.profile.map((p) => [p.station, p.wse]), energy: c.profile.map((p) => [p.station, p.energy]), bed: c.profile.map((p) => [p.station, p.bed]).filter((p) => Number.isFinite(p[1])) });
   }
   const runBed = series[0]?.bed?.length ? series[0].bed : bed;
   const ys = [...runBed.map((p) => p[1]), ...series.flatMap((x) => [...x.wse, ...x.energy].map((p) => p[1]))];
@@ -486,8 +493,8 @@ function renderLP() {
   root.append(sv("path", { d: path(runBed, f.x, f.y), fill: "none", stroke: "#6b4f2a", "stroke-width": 1.8 }));
   for (const p of runBed) root.append(sv("line", { x1: f.x(p[0]), x2: f.x(p[0]), y1: f.y(p[1]), y2: f.y(p[1]) + 5, stroke: "#6b4f2a" }));
   for (const x of series) {
-    root.append(sv("path", { d: path(x.energy, f.x, f.y), fill: "none", stroke: CASE_COLORS[x.kind], "stroke-width": 1, "stroke-dasharray": "2 3", opacity: 0.8 }));
-    root.append(sv("path", { d: path(x.wse, f.x, f.y), fill: "none", stroke: CASE_COLORS[x.kind], "stroke-width": 2, "stroke-dasharray": x.kind === "design" ? "" : "6 3" }));
+    root.append(sv("path", { d: path(x.energy, f.x, f.y), fill: "none", stroke: x.color, "stroke-width": 1, "stroke-dasharray": "1 3", opacity: 0.8 }));
+    root.append(sv("path", { d: path(x.wse, f.x, f.y), fill: "none", stroke: x.color, "stroke-width": 2, "stroke-dasharray": x.dash }));
   }
   if (struct?.kind === "bridge" && Number.isFinite(struct.st)) {
     const half = Math.max(3, 0.01 * (Math.max(...xs) - Math.min(...xs)));
@@ -505,7 +512,7 @@ function renderLP() {
   }
   // legend
   let ly = H - f.m.b - 6 - 12 * series.length;
-  for (const x of series) { root.append(sv("text", { x: f.m.l + 6, y: ly + 8, "font-size": 10, "text-anchor": "start", fill: CASE_COLORS[x.kind] }, `${x.kind === "design" ? "diseño" : "verificación"} T=${x.T} (— nivel, ··· energía)`)); ly += 12; }
+  for (const x of series) { root.append(sv("text", { x: f.m.l + 6, y: ly + 8, "font-size": 10, "text-anchor": "start", fill: x.color }, `${x.label} (— nivel, ··· energía)`)); ly += 12; }
   box.append(root);
 }
 
@@ -613,10 +620,21 @@ function sectionPanel() {
   if (s.lineFrom) P.append(el("div", { class: "small muted" }, `Línea importada de ${s.lineFrom.file} (capa ${s.lineFrom.layer}, elemento ${s.lineFrom.feature})`));
 
   const right = el("div", {});
-  // downstream reach length: the engine steps on the axis stations (one length for overbanks and channel)
+  // reach lengths to the next section downstream (left overbank, channel, right overbank): empty = the distance along the axis
   const next = list[i + 1];
-  right.append(gb("Distancia a la sección de aguas abajo", el("div", { class: "kvl small" }, el("div", {}, "por el eje"), el("div", {}, next ? `${nf(next.station - s.station, 2)} m` : "última sección")),
-    el("div", { class: "small muted" }, "Una sola distancia (cauce y planicies): la de las estaciones en el eje.")));
+  if (next) {
+    const d = +(next.station - s.station).toFixed(2), L = s.lengths ?? {};
+    const li = input(L.left, { placeholder: String(L.channel ?? d) }), ci = input(L.channel, { placeholder: String(d) }), ri = input(L.right, { placeholder: String(L.channel ?? d) });
+    const setL = () => {
+      const o = {};
+      for (const [k, e] of [["left", li], ["channel", ci], ["right", ri]]) { const v = numIn(e.value); if (v != null) { if (!(v > 0)) { flash("err", "Las distancias deben ser mayores que 0."); return; } o[k] = v; } }
+      if (Object.keys(o).length) s.lengths = o; else delete s.lengths;
+      setDirty(); renderAll();
+    };
+    for (const e of [li, ci, ri]) e.addEventListener("change", setL);
+    right.append(gb("Distancias a la sección de aguas abajo (m)", el("div", { class: "grid3" }, field("planicie izq.", li), field("cauce", ci), field("planicie der.", ri)),
+      el("div", { class: "small muted" }, `Vacío: la distancia por el eje (${nf(d, 2)} m). Con distancias distintas, el cálculo las pondera por el caudal de cada zona.`)));
+  } else right.append(gb("Distancias a la sección de aguas abajo (m)", el("div", { class: "small muted" }, "Última sección del tramo: no tiene tramo aguas abajo.")));
   const n = s.n, rn = draft.n;
   const ph = (v) => (v != null ? { placeholder: String(v) } : {});
   const nl = input(n && typeof n === "object" && !Array.isArray(n) ? n.left : null, ph(typeof rn === "object" ? rn?.left : rn)),
@@ -631,8 +649,14 @@ function sectionPanel() {
   bl.addEventListener("change", setB); br.addEventListener("change", setB);
   right.append(gb("Estaciones de ribera del cauce", el("div", { class: "grid2" }, field("izquierda (m)", bl), field("derecha (m)", br)),
     el("div", { class: "row" }, btn("Marcar izq. en el gráfico", () => { bankPick = "left"; renderXS(); }, `small ${bankPick === "left" ? "on" : "secondary"}`), btn("Marcar der.", () => { bankPick = "right"; renderXS(); }, `small ${bankPick === "right" ? "on" : "secondary"}`))));
-  right.append(gb("Coef. de contracción y expansión", el("div", { class: "kvl small" }, el("div", {}, "contracción"), el("div", {}, String(R.bridge?.Cc ?? 0.1)), el("div", {}, "expansión"), el("div", {}, String(R.bridge?.Ce ?? 0.3))),
-    el("div", { class: "small muted" }, "Del tramo completo (inputs.bridge.Cc y Ce), no por sección.")));
+  const cci = input(s.Cc, { placeholder: String(R.bridge?.Cc ?? 0.1) }), cei = input(s.Ce, { placeholder: String(R.bridge?.Ce ?? 0.3) });
+  const setC = () => {
+    for (const [k, e] of [["Cc", cci], ["Ce", cei]]) { const v = numIn(e.value); if (v == null) delete s[k]; else if (v >= 0 && v <= 1) s[k] = v; else { flash("err", "Los coeficientes van de 0 a 1."); return; } }
+    setDirty();
+  };
+  cci.addEventListener("change", setC); cei.addEventListener("change", setC);
+  right.append(gb("Coef. de contracción y expansión", el("div", { class: "grid2" }, field("contracción", cci), field("expansión", cei)),
+    el("div", { class: "small muted" }, "Rigen hasta la sección de aguas abajo. Vacío: los del tramo (en gris).")));
   const ie = s.ineffective ?? {};
   const ils = input(ie.left?.s), ile = input(ie.left?.elev), irs = input(ie.right?.s), ire = input(ie.right?.elev);
   const setI = () => {
@@ -734,7 +758,7 @@ function renderStructPanel() {
       if (T == null) continue;
       t.append(el("tr", {}, el("td", {}, lab), el("td", {}, String(T)), el("td", {}, q(k) != null ? nf(q(k), 2) : "—"), el("td", { class: "l" }, src ? `corrida ${src.runId}` : q(k) != null ? "manual" : "falta")));
     }
-    fbox.append(t, el("div", { class: "muted" }, "Períodos de retorno de la Tabla 3.702.2.B según el camino y la obra. Dos perfiles: diseño y verificación."));
+    fbox.append(t, el("div", { class: "muted" }, "Diseño y verificación: períodos de retorno de la Tabla 3.702.2.B según el camino y la obra. Son los que se verifican."));
   }
   if (fl.adopted?.runId && !fl.adopted.error) fbox.append(el("div", {}, `Rige el caudal adoptado (corrida ${fl.adopted.runId}); los Q manuales se ignoran.`));
   else fbox.append(el("div", { class: "muted" }, fl.adopted?.error ? `Caudal adoptado no legible: ${fl.adopted.error}` : "Sin caudal adoptado (adopted.design_flow): rigen los Q manuales y la corrida lo advierte (flows_manual)."));
@@ -761,6 +785,7 @@ function bridgeForm() {
   box.append(G("geom", "Tablero",
     field("sección del puente", select([["", "—"], ...secOpts], b.fromReach?.bridgeSection, { "data-k": "bridgeSection" })),
     el("div", { class: "grid3" }, field("bajo viga (m)", ii("lowChord_m", b.lowChord_m)), field("rasante (m)", ii("deckTop_m", b.deckTop_m)), field("largo tablero (m)", ii("deckLength_m", b.deckLength_m))),
+    el("div", { class: "grid3" }, field("ancho en el sentido del flujo (m)", ii("deckWidth_m", b.deckWidth_m))),
     Array.isArray(b.deck) ? el("div", { class: "small muted" }, `El caso trae un perfil de tablero (deck, ${b.deck.length} puntos, de HEC-RAS); si escribe bajo viga o rasante, lo reemplazan.`) : null));
   // piers
   const piers = fd.__piers ?? (fd.__piers = clone(b.piers ?? []));
@@ -787,6 +812,24 @@ function bridgeForm() {
   box.append(G("geom", "Material del lecho", el("div", { class: "grid2" }, field("D50 (mm)", ii("D50_mm", b.bed?.D50_mm)), field("D84 (mm)", ii("D84_mm", b.bed?.D84_mm)))));
   box.append(G("flow", "Caudales manuales", el("div", { class: "grid2" }, field("Q diseño (m³/s)", ii("Qd", b.Q?.design)), field("Q verificación (m³/s)", ii("Qv", b.Q?.verification))),
     el("div", { class: "small muted" }, "Se usan solo si el caso no tiene un caudal de diseño adoptado.")));
+  // more flow profiles: informative (levels and tables, no checks)
+  const profs = fd.__profiles ?? (fd.__profiles = clone(b.profiles ?? []));
+  const pwrap = el("div", {});
+  const drawProfs = () => {
+    const t = el("table", { class: "list pts" }, el("tr", {}, el("th", {}, "nombre"), el("th", {}, "T (años)"), el("th", {}, "Q (m³/s)"), el("th", {}, "")));
+    profs.forEach((p, i) => {
+      const nm = textIn(p.name ?? "", { maxlength: 40, placeholder: p.T != null ? `T=${p.T}` : "" }), T = input(p.T), Q = input(p.Q, { placeholder: p.T != null ? "del estudio" : "" });
+      nm.addEventListener("change", () => { const v = nm.value.trim(); if (v) p.name = v; else delete p.name; touch(); });
+      T.addEventListener("change", () => { const v = numIn(T.value); if (v == null) delete p.T; else p.T = v; touch(); });
+      Q.addEventListener("change", () => { const v = numIn(Q.value); if (v == null) delete p.Q; else p.Q = v; touch(); });
+      t.append(el("tr", {}, el("td", {}, nm), el("td", {}, T), el("td", {}, Q), el("td", {}, btn("×", () => { profs.splice(i, 1); touch(); drawProfs(); }, "small secondary"))));
+    });
+    pwrap.replaceChildren(t, btn("+ perfil", () => { profs.push({}); touch(); drawProfs(); }, "small secondary"));
+  };
+  drawProfs();
+  box.append(G("flow", "Otros perfiles de caudal", pwrap,
+    el("div", { class: "small muted" }, "Los que hagan falta (hasta 20): con Q, o con T para tomar el caudal del estudio adoptado. Son informativos: niveles, tablas y mancha, sin verificación de revancha ni socavación.")));
+  box.append(G("flow", "Régimen", field("régimen del flujo", select([["auto", "automático"], ["sub", "subcrítico"], ["super", "supercrítico"]], b.regime ?? "auto", { "data-k": "regime" }))));
   box.append(G("flow", "Condición de borde de aguas abajo", el("div", { class: "grid2" }, field("tipo", select([["auto", "altura normal, pendiente del lecho"], ["slope", "altura normal con pendiente"], ["wse", "cota del agua conocida"]], b.downstream?.wse_m != null ? "wse" : b.downstream?.slope != null ? "slope" : "auto", { "data-k": "dsKind" })),
     field("pendiente (m/m) o cota (m)", ii("dsVal", b.downstream?.wse_m ?? b.downstream?.slope)))));
   box.append(el("div", { class: "row", "data-g": "geom flow" }, btn("Guardar en el caso", async () => {
@@ -794,7 +837,9 @@ function bridgeForm() {
     const ds = kvStr("dsKind"), dv = kvNum("dsVal");
     const Qd = kvNum("Qd"), Qv = kvNum("Qv");
     const data = {
-      bridgeSection: kvStr("bridgeSection"), lowChord_m: kvNum("lowChord_m"), deckTop_m: kvNum("deckTop_m"), deckLength_m: kvNum("deckLength_m"),
+      bridgeSection: kvStr("bridgeSection"), lowChord_m: kvNum("lowChord_m"), deckTop_m: kvNum("deckTop_m"), deckLength_m: kvNum("deckLength_m"), deckWidth_m: kvNum("deckWidth_m"),
+      profiles: profs.filter((p) => p.Q != null || p.T != null).length ? profs.filter((p) => p.Q != null || p.T != null) : null,
+      regime: kvStr("regime") === "auto" ? null : kvStr("regime"),
       piers: piers.length ? piers.map((p) => ({ s: p.s, width_m: p.width_m, ...(p.length_m ? { length_m: p.length_m } : {}), shape: p.shape ?? "circular" })) : null,
       abutments: abuts.length ? abuts : null,
       bed: kvNum("D50_mm") != null ? { D50_mm: kvNum("D50_mm"), ...(kvNum("D84_mm") != null ? { D84_mm: kvNum("D84_mm") } : {}) } : null,
@@ -903,6 +948,27 @@ function planBox() {
     el("div", {}, "régimen"), el("div", {}, structKind === "bridge" ? (st?.regime ?? "automático") : "control de entrada o de salida, el que gobierne")),
     el("div", { class: "muted", style: "margin-top:4px" }, "El cálculo usa lo guardado en el caso y queda registrado como una corrida con su identificador."),
     el("div", { class: "row" }, btn(structKind === "bridge" ? "Calcular eje hidráulico" : "Calcular alcantarilla", () => runOp(structKind)))));
+  if (structKind === "bridge") {
+    const ex = el("div", { class: "small" });
+    const show = (j) => {
+      ex.replaceChildren(el("div", {}, `Proyecto HEC-RAS (corrida ${j.runId}): ${j.sections} secciones, ${j.bridges} puente(s), ${j.profiles.length} perfil(es)${j.crs ? ` · ${j.crs}` : ""}.`),
+        el("div", { class: "row" }, ...j.files.map((f) => el("a", { href: `/api/export/file?id=${encodeURIComponent(j.runId)}&name=${encodeURIComponent(f)}`, download: f, class: "dl" }, f))),
+        el("div", { class: "muted" }, `También están en ${j.folder}. Guarde los cuatro archivos en una misma carpeta y abra el .prj en HEC-RAS.`),
+        ...j.notes.map((n) => el("div", { class: "flag" }, el("b", {}, n.code), n.message)));
+    };
+    if (lastExport) show(lastExport);
+    box.append(el("fieldset", { class: "gb small" }, el("legend", {}, "HEC-RAS"),
+      el("div", { class: "muted" }, "Escribe la geometría, el puente y todos los perfiles de caudal guardados en el caso como proyecto HEC-RAS de flujo permanente. HEC-RAS calcula sus propios resultados: sirven de contraste."),
+      el("div", { class: "row" }, btn("Exportar a HEC-RAS", async () => {
+        if ((dirty || structDirty) && !confirm("Hay cambios sin guardar. Se exporta lo que está guardado en el caso. ¿Exportar igual?")) return;
+        let j;
+        busy(true, "Escribiendo el proyecto HEC-RAS…");
+        try { j = await post("/api/export/hecras", {}); } finally { busy(false); }
+        if (!j.ok) { flash("err", `No se exportó: ${j.error}`); return; }
+        lastExport = j; show(j);
+        flash("ok", `Proyecto HEC-RAS escrito (corrida ${j.runId}).`);
+      }, "secondary")), ex));
+  }
   box.append(el("h2", {}, "Cálculos de este plan"), runPicker(), verdict());
   const d = runDetail;
   if (d?.status === "ok") {
@@ -930,12 +996,11 @@ function resultsBox() {
 
 // ------------------------------------------------------------------ output dock: profile plot and tables
 const DOCK = [["profile", "Perfil"], ["summary", "Tabla resumen"], ["detail", "Detalle de sección"], ["notes", "Avisos"]];
-const caseName = (c) => `${c.kind === "design" ? "diseño" : "verificación"}${c.T != null ? ` T=${c.T}` : ""}`;
 
 function renderDock() {
   const tabs = $("dockTabs");
   const res = runDetail?.status === "ok" ? runDetail.result : null;
-  const cs = res?.cases ?? [];
+  const cs = runDetail?.op === "bridge" ? allCases(res) : res?.cases ?? [];
   if (detCase >= cs.length) detCase = 0;
   const nNotes = res ? (res.flags ?? []).length + (res.checks ?? []).filter((c) => !c.ok).length : 0;
   tabs.replaceChildren(...DOCK.map(([k, t]) => el("span", { class: `dtab ${dockTab === k ? "on" : ""}`, onclick: () => { dockTab = k; renderDock(); } }, k === "notes" && nNotes ? `${t} (${nNotes})` : t)), el("span", { class: "sp" }));
@@ -971,7 +1036,7 @@ function renderSummary() {
     t.append(tb);
     return box.replaceChildren(t);
   }
-  const cs = res.cases ?? [];
+  const cs = allCases(res);
   const t = el("table", { class: "grid" }, el("thead", {}, el("tr", {}, th("sección", null, "l"), th("estación", "m"), th("perfil", null, "l"), th("Q total", "m³/s"), th("cota mín. cauce", "m"), th("nivel del agua", "m"), th("nivel crítico", "m"),
     th("cota de energía", "m"), th("pend. de energía", "m/m"), th("vel. cauce", "m/s"), th("área de flujo", "m²"), th("ancho superficial", "m"), th("Froude", ""))));
   const tb = el("tbody", {});
@@ -998,13 +1063,15 @@ function renderDetail() {
   const res = runDetail?.status === "ok" ? runDetail.result : null;
   if (!res) return noRun(box);
   if (runDetail.op !== "bridge") return box.replaceChildren(el("div", { class: "muted small", style: "padding:6px" }, "El detalle por sección es del eje hidráulico de un puente."));
-  const s = sec(selId), c = res.cases?.[detCase], p = s ? rowOf(s.station, detCase) : null;
+  const s = sec(selId), c = allCases(res)[detCase], p = s ? rowOf(s.station, detCase) : null;
   if (!s || !p) return box.replaceChildren(el("div", { class: "muted small", style: "padding:6px" }, "Elija una sección del cálculo: en el mapa, en la lista o en la tabla resumen."));
   const kv = (rows) => { const t = el("table", { class: "grid" }); for (const [a, v, u] of rows) t.append(el("tr", {}, el("td", {}, a), el("td", {}, v), el("td", { class: "l muted" }, u))); return t; };
   const left = kv([
     ["Cota de energía", cell(p.energy, 3), "m"], ["Altura de velocidad", cell(p.energy - p.wse, 3), "m"], ["Nivel del agua", cell(p.wse, 3), "m"], ["Nivel crítico", cell(p.crit, 3), "m"],
     ["Pendiente de energía", cell(p.Sf, 6), "m/m"], ["Q total", cell(c.Q, 2), "m³/s"], ["Ancho superficial", cell(p.W, 2), "m"], ["Velocidad media", cell(p.V, 2), "m/s"],
     ["Profundidad máxima", cell(p.wse - p.bed, 2), "m"], ["Radio hidráulico", cell(p.R, 3), "m"], ["Coef. alfa", cell(p.alpha, 2), ""], ["Froude", cell(p.Fr, 3), ""], ["Cota mínima del cauce", cell(p.bed, 2), "m"],
+    ...(p.reach ? [["Distancia a aguas abajo (ponderada)", cell(p.reach.length, 2), "m"], ["  planicie izq. / cauce / planicie der.", `${cell(p.reach.left, 1)} / ${cell(p.reach.channel, 1)} / ${cell(p.reach.right, 1)}`, "m"],
+      ["Coef. contracción / expansión", `${p.reach.Cc} / ${p.reach.Ce}`, ""]] : []),
   ]);
   const z = p.zones ?? {};
   const zt = el("table", { class: "grid" }, el("thead", {}, el("tr", {}, th("elemento", null, "l"), th("planicie izq."), th("cauce"), th("planicie der."))));

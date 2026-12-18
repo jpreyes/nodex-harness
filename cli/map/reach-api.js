@@ -15,6 +15,7 @@ import { stationOfLine, frameOf, project } from "../../engine/src/reach/geo.js";
 import { readGis, pickFeature } from "../../engine/src/import/gis.js";
 import { readSurvey } from "../../engine/src/reach/survey.js";
 import { hecrasReachCase } from "../../engine/src/import/hecras.js";
+import { exportHecras } from "../case-io.js";
 import { checkInputs as checkBridge } from "../../engine/src/ops/bridge.js";
 import { checkInputs as checkCulvert } from "../../engine/src/ops/culvert.js";
 import { MC } from "../../engine/src/mc/tables.js";
@@ -188,7 +189,7 @@ export function reachApi(ctx) {
       const clean = (s) => {
         if (!isObj(s)) return s;
         const o = {};
-        for (const k of ["id", "name", "station", "line", "pts", "banks", "n", "ineffective", "otherBridge", "source", "provenance", "lineFrom"]) if (s[k] !== undefined && s[k] !== null) o[k] = s[k];
+        for (const k of ["id", "name", "station", "line", "pts", "banks", "n", "ineffective", "lengths", "Cc", "Ce", "otherBridge", "source", "provenance", "lineFrom"]) if (s[k] !== undefined && s[k] !== null) o[k] = s[k];
         return o;
       };
       const next = { axis: b.axis, ...(b.n != null ? { n: b.n } : {}), sections: b.sections.map(clean).sort((x, y) => x.station - y.station) };
@@ -393,7 +394,7 @@ export function reachApi(ctx) {
         const prev = isObj(nd.inputs.bridge) ? nd.inputs.bridge : {};
         const { sections: _old, ...keep } = prev; // fields the form does not carry (deck profile, Cc, Ce, …) stay
         const w = { ...keep };
-        for (const k of ["lowChord_m", "deckTop_m", "deckLength_m", "piers", "abutments", "bed", "downstream", "Q", "n", "Cc", "Ce"]) {
+        for (const k of ["lowChord_m", "deckTop_m", "deckLength_m", "deckWidth_m", "piers", "abutments", "bed", "downstream", "Q", "n", "Cc", "Ce", "profiles", "regime"]) {
           if (k in d) { if (d[k] === null) delete w[k]; else w[k] = d[k]; }
         }
         if (num(d.lowChord_m) || num(d.deckTop_m)) delete w.deck; // scalars from the form replace a HEC-RAS deck profile
@@ -430,6 +431,26 @@ export function reachApi(ctx) {
       return { ok: true, pending, structureChanged: changed ? b.kind : null, [b.kind]: nd.inputs[b.kind] };
     }
 
+    // the case as a HEC-RAS project: a recorded run whose files are the project, opened from its folder
+    if (route === "POST /api/export/hecras") {
+      if (lock.job) throw new HttpError(409, "ya hay una corrida en curso");
+      lock.job = { startedAt: new Date().toISOString(), op: "export_hecras" };
+      try {
+        const out = await exportHecras(CASE, { store: STORE });
+        if (!out.ok) return { ok: false, runId: out.runId ?? null, error: out.error?.message ?? (out.errors ?? []).map((e) => `${e.path}: ${e.message}`).join("; ") };
+        log(`export_hecras ${out.runId}: ${out.project}`);
+        const h = out.result.hecras;
+        return { ok: true, runId: out.runId, folder: out.folder, project: out.project, files: h.files, river: h.river, reach: h.reach, crs: h.crs, profiles: h.profiles,
+          sections: h.nodes.filter((n) => n.kind === "xs").length, bridges: h.nodes.filter((n) => n.kind !== "xs").length, notes: out.result.flags };
+      } finally { lock.job = null; }
+    }
+    if (route === "GET /api/export/file") {
+      const id = url.searchParams.get("id"), name = url.searchParams.get("name") ?? "";
+      if (!id || !RUN_ID_RE.test(id)) bad("id: no es un runId");
+      const s = show(STORE, id);
+      if (!s.ok || s.manifest.op !== "export_hecras" || !(s.result?.hecras?.files ?? []).includes(name)) bad("ese archivo no es de una exportación a HEC-RAS de este caso");
+      return { __binary: { type: "application/octet-stream", bytes: readFileSync(join(STORE, id, name)), name } };
+    }
     if (route === "POST /api/run") {
       const b = await body(req);
       if (!isObj(b) || !["bridge", "culvert"].includes(b.op)) bad('cuerpo: { op: "bridge" | "culvert" }');

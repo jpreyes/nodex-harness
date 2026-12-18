@@ -8,7 +8,7 @@ import { readRun, defaultStore } from "../run-store.js";
 import { returnPeriods } from "../mc/return-period.js";
 import { MC, MC_EDITION } from "../mc/tables.js";
 import { importKoi } from "../koi.js";
-import { bridgeFromReach } from "../reach/reach.js";
+import { bridgeFromReach, lengthsError, coefError } from "../reach/reach.js";
 import { strips, generalScour, pierScourCircular, pierK, abutmentScour, criticalVelocity } from "../hydraulics/scour.js";
 import { contractionScour, pierScourHec18, abutmentFroehlich, abutmentHIRE, abutmentNCHRP, ABUTMENT_HEC18 } from "../hydraulics/hec18.js";
 
@@ -68,6 +68,67 @@ function checkHecras(h, e) {
 
 const FRICTION_LABEL = { conveyance: "conducción media, Sf = ((Q1+Q2)/(K1+K2))² (por defecto en HEC-RAS)", arithmetic: "media aritmética de Sf", geometric: "media geométrica de Sf", harmonic: "media armónica de Sf" };
 
+export const MAX_PROFILES = 20;
+/** Name of an additional flow profile: its own, else its return period, else its flow. */
+export const profileName = (p) => (typeof p.name === "string" && p.name.trim() ? p.name.trim() : num(p.T) ? `T=${p.T}` : `Q=${p.Q}`);
+/**
+ * The water surface profile. With the same reach length for channel and overbanks and one pair of
+ * coefficients, it is koi-flow's standard step over the whole reach. When a section carries its own
+ * reach lengths or coefficients, the same standard step marches pair by pair from the boundary, so each
+ * pair uses its coefficients and, like HEC-RAS, its discharge-weighted reach length
+ * L = (L_lob·Q̄_lob + L_ch·Q̄_ch + L_rob·Q̄_rob) / (Q̄_lob + Q̄_ch + Q̄_rob), with Q̄ the mean of both sections.
+ * Returns the solver's result with `perfil[i].tramo` = { length, left, channel, right, Cc, Ce } of the reach downstream of i.
+ */
+export function solveProfile(ejeRemanso, kSections, secs, opts, Q) {
+  const full = ejeRemanso(kSections, opts);
+  const N = secs.length;
+  const Cc0 = opts.Cc ?? 0.1, Ce0 = opts.Ce ?? 0.3;
+  const reachOf = (i) => {
+    const d = secs[i + 1].station - secs[i].station, L = secs[i].lengths ?? {};
+    return { left: L.left ?? L.channel ?? d, channel: L.channel ?? d, right: L.right ?? L.channel ?? d, Cc: secs[i].Cc ?? Cc0, Ce: secs[i].Ce ?? Ce0 };
+  };
+  const custom = secs.slice(0, -1).some((s) => s.lengths || num(s.Cc) || num(s.Ce));
+  if (!custom) {
+    full.perfil.forEach((p, i) => { p.tramo = i < N - 1 ? { length: secs[i + 1].station - secs[i].station, ...reachOf(i) } : null; });
+    return { ...full, custom: false };
+  }
+  const level = (p) => p.puente?.WSE ?? p.WSE;
+  const rows = new Array(N);
+  const sub = full.subcritico;
+  const weighted = (r, a, b, ia, ib) => {
+    if (r.left === r.channel && r.right === r.channel) return r.channel;
+    const za = zonesOf(a, secs[ia].banks, Q), zb = zonesOf(b, secs[ib].banks, Q);
+    const q = { left: (za.left.Q + zb.left.Q) / 2, channel: (za.channel.Q + zb.channel.Q) / 2, right: (za.right.Q + zb.right.Q) / 2 };
+    const sum = q.left + q.channel + q.right;
+    return sum > 0 ? (r.left * q.left + r.channel * q.channel + r.right * q.right) / sum : r.channel;
+  };
+  // one pair: `known` is the solved row at index ik, the unknown is at iu; the reach is the one downstream of min(ik, iu)
+  const step = (iu, ik) => {
+    const up = Math.min(iu, ik), r = reachOf(up);
+    let L = r.channel, row = null;
+    for (let it = 0; it < 12; it++) {
+      const pair = ejeRemanso([{ ...kSections[up], station: 0 }, { ...kSections[up + 1], station: L }],
+        { ...opts, Cc: r.Cc, Ce: r.Ce, regimen: sub ? "sub" : "super", ...(sub ? { wseAguasAbajo: level(rows[ik]) } : { wseAguasArriba: level(rows[ik]) }) });
+      row = pair.perfil[sub ? 0 : 1];
+      const Ln = weighted(r, row, rows[ik], iu, ik);
+      if (Math.abs(Ln - L) < 0.005) { L = Ln; break; }
+      L = Ln;
+    }
+    row.station = secs[iu].station;
+    return { row, reach: { length: L, ...r } };
+  };
+  if (sub) {
+    rows[N - 1] = { ...full.perfil[N - 1] };
+    for (let i = N - 2; i >= 0; i--) { const s = step(i, i + 1); rows[i] = s.row; rows[i].tramo = s.reach; }
+    rows[N - 1].tramo = null;
+  } else {
+    rows[0] = { ...full.perfil[0] };
+    for (let i = 1; i < N; i++) { const s = step(i, i - 1); rows[i] = s.row; rows[i - 1].tramo = s.reach; }
+    rows[N - 1].tramo = null;
+  }
+  return { ...full, perfil: rows, puente: rows.find((p) => p.puente)?.puente ?? null, custom: true };
+}
+
 export function checkInputs(w) {
   const e = [];
   if (!isObj(w)) return ["inputs.bridge is required: { sections, lowChord_m, deckTop_m, bed, ... }"];
@@ -83,6 +144,8 @@ export function checkInputs(w) {
       else if (s.banks != null && !okBanks(s.banks)) e.push(`sections[${i}].banks: [left bank station, right bank station] (m)`);
       if (s.ineffective != null && !(isObj(s.ineffective) && okSide(s.ineffective.left) && okSide(s.ineffective.right) && (s.ineffective.left || s.ineffective.right)))
         e.push(`sections[${i}].ineffective: { left?: { s, elev }, right?: { s, elev } } — ineffective flow areas left of / right of s, below elev`);
+      const le = lengthsError(s.lengths) ?? coefError(s);
+      if (le) e.push(`sections[${i}].${le}`);
       const ob = s.otherBridge;
       if (ob != null && !(isObj(ob) && (ob.deck != null ? okDeck(ob.deck) : num(ob.lowChord_m) && num(ob.deckTop_m)) && okPiers(ob.piers)))
         e.push(`sections[${i}].otherBridge: { deck: [{ s, low, high }] or lowChord_m and deckTop_m, piers? } — another bridge in the reach`);
@@ -101,6 +164,23 @@ export function checkInputs(w) {
   if (isObj(w.bed) && w.bed.K3 != null && !(num(w.bed.K3) && w.bed.K3 >= 1.1 && w.bed.K3 <= 1.3)) e.push("bed.K3: HEC-18 bed condition factor, 1.1 (clear water, plane bed, small dunes) to 1.3 (large dunes), Table 7.3");
   if (w.downstream != null && !(isObj(w.downstream) && (num(w.downstream.wse_m) || (num(w.downstream.slope) && w.downstream.slope > 0)))) e.push("downstream: { wse_m } or { slope } (energy slope for normal depth at the last section, > 0)");
   if (w.Q != null && !(isObj(w.Q) && num(w.Q.design))) e.push("Q: { design, verification? } m³/s");
+  if (w.deckWidth_m != null && !(num(w.deckWidth_m) && w.deckWidth_m > 0)) e.push("deckWidth_m: width of the deck along the flow, m (> 0); used by the HEC-RAS export");
+  for (const k of ["Cc", "Ce"]) if (w[k] != null && !(num(w[k]) && w[k] >= 0 && w[k] <= 1)) e.push(`${k}: ${k === "Cc" ? "contraction" : "expansion"} coefficient, 0 to 1`);
+  if (w.profiles != null) {
+    if (!Array.isArray(w.profiles) || w.profiles.length > MAX_PROFILES) e.push(`profiles: up to ${MAX_PROFILES} more flow profiles [{ name?, T?, Q? }]`);
+    else {
+      const seen = new Set();
+      w.profiles.forEach((p, i) => {
+        if (!isObj(p) || !((num(p.Q) && p.Q > 0) || (num(p.T) && p.T > 1))) { e.push(`profiles[${i}]: { name?, Q } (m³/s, > 0) or { name?, T } (years; the flow comes from the adopted design_flow run)`); return; }
+        if (p.Q != null && !(num(p.Q) && p.Q > 0)) e.push(`profiles[${i}].Q: m³/s, > 0`);
+        if (p.T != null && !(num(p.T) && p.T > 1)) e.push(`profiles[${i}].T: return period, years`);
+        if (p.name != null && (typeof p.name !== "string" || !p.name.trim() || p.name.length > 40)) e.push(`profiles[${i}].name: text, 1 to 40 characters`);
+        const nm = profileName(p);
+        if (seen.has(nm)) e.push(`profiles[${i}]: the name "${nm}" is repeated`);
+        seen.add(nm);
+      });
+    }
+  }
   if (w.hecrasCheck != null) checkHecras(w.hecrasCheck, e);
   if (w.approachSection != null && Array.isArray(w.sections)) {
     const bs = w.sections.find((s) => s.bridge)?.station;
@@ -201,7 +281,7 @@ function koiInef(ie, pts, flag, name) {
   return { sL: ie.left?.s ?? pts[0].s, sR: ie.right?.s ?? pts[pts.length - 1].s, elev: Math.max(...elevs) };
 }
 
-function flowsOf(caseData, casePath, w, flag) {
+export function flowsOf(caseData, casePath, w, flag) {
   const rp = returnPeriods({ type: "bridge", roadCategory: caseData.structure.roadCategory });
   const ad = caseData.adopted?.design_flow;
   if (ad?.runId) {
@@ -211,7 +291,7 @@ function flowsOf(caseData, casePath, w, flag) {
     const q = (T) => run.result.values.find((v) => v.id === `q_design_T${T}`)?.value;
     if (q(rp.T_design) == null) reject([`run ${ad.runId} has no q_design_T${rp.T_design}`]);
     if (q(rp.T_verification) == null) flag("no_verification_flow", `la corrida ${ad.runId} no tiene q_design_T${rp.T_verification}`);
-    return { design: q(rp.T_design), verification: q(rp.T_verification) ?? null, T: rp, source: { runId: ad.runId, justification: ad.justification } };
+    return { design: q(rp.T_design), verification: q(rp.T_verification) ?? null, T: rp, source: { runId: ad.runId, justification: ad.justification }, at: q };
   }
   if (!w.Q) reject(["flows: adopt a design_flow run in adopted.design_flow { runId, justification } or give inputs.bridge.Q { design, verification }"]);
   flag("flows_manual", "caudales ingresados a mano, sin corrida de design_flow que los respalde");
@@ -237,7 +317,9 @@ function sectionTable(row, sec, ksec, Q, nivelCritico) {
   try { const zc = nivelCritico(ksec?.pts ?? sec.pts, Q, ksec?.inef); crit = num(zc) ? r(zc, 3) : null; } catch { /* a section the solver cannot bracket: no critical level */ }
   const z = zonesOf(row, sec.banks, Q);
   const zone = (x) => (x.A > 0 ? { A: r(x.A, 3), W: r(x.W, 3), Q: r(x.Q, 3), V: r(x.Q / x.A, 3) } : null);
+  const t = row.tramo;
   return { crit, Sf: r(row.Sf, 6), A: r(row.A, 3), W: r(row.B, 3), R: r(row.R, 3), alpha: r(row.alfa ?? 1, 3),
+    reach: t ? { length: r(t.length, 3), left: r(t.left, 3), channel: r(t.channel, 3), right: r(t.right, 3), Cc: t.Cc, Ce: t.Ce } : null,
     zones: { left: zone(z.left), channel: zone(z.channel), right: zone(z.right) } };
 }
 
@@ -442,15 +524,20 @@ export default {
     const nBridge = bsec.n ?? w.n;
     const frictionSlope = w.frictionSlope ?? "conveyance";
 
+    const solve = (Q, tw) => solveProfile(ejeRemanso, kSections, secs, {
+      Q, n: 0.035, Cc: w.Cc ?? 0.1, Ce: w.Ce ?? 0.3, regimen: w.regime ?? "auto", pendienteFriccion: FRICTION_SLOPE[frictionSlope],
+      ...(num(tw) ? { wseAguasAbajo: tw } : {}),
+    }, Q);
+    const rowsOf = (prof, Q) => prof.perfil.map((p, i) => ({ station: p.station, name: p.nombre, bed: zMin(secs[i].pts), wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr,
+      ...sectionTable(p, secs[i], kSections[i], Q, nivelCritico) }));
+    const ownLengths = secs.slice(0, -1).some((s) => s.lengths), ownCoefs = secs.slice(0, -1).some((s) => num(s.Cc) || num(s.Ce));
+
     const bed = w.bed;
     const cases = [], checks = [];
     for (const [kind, Q, T] of [["design", flows.design, flows.T.T_design], ["verification", flows.verification, flows.T.T_verification]]) {
       if (!num(Q)) continue;
       const tw = tailwater(Q);
-      const prof = ejeRemanso(kSections, {
-        Q, n: 0.035, Cc: w.Cc ?? 0.1, Ce: w.Ce ?? 0.3, regimen: w.regime ?? "auto", pendienteFriccion: FRICTION_SLOPE[frictionSlope],
-        ...(num(tw) ? { wseAguasAbajo: tw } : {}),
-      });
+      const prof = solve(Q, tw);
       const at = prof.perfil[bi];
       const pr = at.puente ?? { regimen: "libre" };
       const wse = pr.WSE ?? at.WSE;
@@ -498,11 +585,26 @@ export default {
       if (hec18 && hec18.approach == null) flag("hec18_no_approach", "HEC-18: el puente es la primera sección del tramo; la sección de aproximación es la del puente");
       cases.push({ kind, T, Q, wse, energy: at.E, velocity: at.V, froude: at.Fr, alpha: at.alfa, split, depth: wse - zInv, regime: pr.regimen, pressure: pr.regimen !== "libre" ? pr : null,
         freeboard, tailwater: prof.perfil[prof.perfil.length - 1].WSE, ...(others.length ? { otherBridges } : {}),
-        profile: prof.perfil.map((p, i) => ({ station: p.station, name: p.nombre, bed: zMin(secs[i].pts), wse: p.puente?.WSE ?? p.WSE, energy: p.E, V: p.V, Fr: p.Fr,
-          ...sectionTable(p, secs[i], kSections[i], Q, nivelCritico) })),
+        profile: rowsOf(prof, Q),
         strips: gen.map((g) => ({ s0: +g.s0.toFixed(2), s1: +g.s1.toFixed(2), h: g.h, q: g.q, zBed: g.zBed, sLL: g.sLL, sNeill: g.sNeill })),
         generalMaxLL: Math.max(...gen.map((g) => g.sLL)), generalMaxNeill: bed.cohesive ? null : Math.max(...gen.map((g) => g.sNeill)), piers, abutments: abut,
         ...(hecras ? { hecras } : {}), ...(hec18 ? { hec18 } : {}) });
+    }
+
+    // more flow profiles: the same hydraulics for other flows, informative (no freeboard check, no scour)
+    const profiles = [];
+    for (const p of w.profiles ?? []) {
+      const name = profileName(p);
+      let Q = p.Q, source = "manual";
+      if (!num(Q)) {
+        Q = flows.at?.(p.T);
+        if (!num(Q)) reject([`profiles "${name}": no flow for T = ${p.T} (${flows.source.runId ? `run ${flows.source.runId} has no q_design_T${p.T}` : "there is no adopted design_flow run"}); give its Q`]);
+        source = `design_flow ${flows.source.runId}`;
+      }
+      const prof = solve(Q, tailwater(Q));
+      const at = prof.perfil[bi], pr = at.puente ?? { regimen: "libre" }, wse = pr.WSE ?? at.WSE;
+      profiles.push({ kind: "extra", name, ...(num(p.T) ? { T: p.T } : {}), Q, source, wse, energy: at.E, velocity: at.V, froude: at.Fr, alpha: at.alfa, depth: wse - zInv, regime: pr.regimen,
+        freeboard: lowChord - wse, tailwater: prof.perfil[prof.perfil.length - 1].WSE, profile: rowsOf(prof, Q) });
     }
 
     const used = { sections: secs.length, bridgeStation: bsec.station, n: w.n, frictionSlope, ...(w.approachSection != null ? { approachSection: w.approachSection } : {}), ...(bsec.n != null ? { nBridge: bsec.n } : {}), lowChord_m: lowChord, deckTop_m: deckTop,
@@ -514,12 +616,18 @@ export default {
     const banksAll = secs.every((s) => okBanks(s.banks));
     const assumptions = ["flujo permanente 1D, paso estándar con pérdidas por contracción y expansión (koi-flow remanso.js)",
       `pendiente de fricción entre secciones: ${FRICTION_LABEL[frictionSlope]}`,
+      ...(ownLengths ? ["distancias entre secciones por planicie izquierda, cauce y planicie derecha, ponderadas por el caudal de cada zona (promedio de ambas secciones), como HEC-RAS"] : []),
+      ...(ownCoefs ? ["coeficientes de contracción y expansión propios de cada sección (rigen hasta la sección siguiente aguas abajo)"] : []),
       composite || banksAll ? "conducción subdividida en los bordes del cauce de cada sección y en cada cambio de n, con coeficiente α, como el 1D de HEC-RAS" : "un solo n por sección",
       "pilas como obstrucción sólida en la sección del puente (método de energía)", ...(w.deck ? ["tablero: donde el bajo viga toca el terreno la sección se cierra (terraplén y estribos); el resto es el vano"] : []),
       "socavación en aguas claras con transporte incipiente: condición más desfavorable (3.707.401)"];
     const src = `${MC_EDITION}, Tabla 3.702.2.B y 3.707.4; koi-flow remanso.js / puente_presion.js`;
     const v = (id, label, value, unit, method) => ({ id, label, value, unit, method, source: src, inputs: used, assumptions });
     const values = [];
+    profiles.forEach((p, k) => values.push(
+      v(`q_profile_${k + 1}`, `Caudal del perfil «${p.name}»`, p.Q, "m3/s", p.source === "manual" ? "dado en inputs.bridge.profiles" : `corrida ${p.source}`),
+      v(`wse_profile_${k + 1}`, `Nivel de agua en el puente, perfil «${p.name}»`, p.wse, "m", p.regime === "libre" ? "eje hidráulico 1D (energía)" : `presión/vertedero (${p.regime})`),
+      v(`freeboard_profile_${k + 1}`, `Revancha bajo viga, perfil «${p.name}» (informativa)`, p.freeboard, "m", "cota de bajo viga − nivel de agua")));
     for (const c of cases) {
       const s = c.kind === "design" ? "diseño" : "verificación";
       values.push(
@@ -594,6 +702,7 @@ export default {
         "la socavación de diseño (cota de fundación) la adopta el ingeniero: el MC sugiere valores intermedios entre Neill y Lischtvan-Lebediev (3.707.405(3))"],
       bridge: used,
       cases,
+      ...(profiles.length ? { profiles } : {}),
     };
   },
 };
