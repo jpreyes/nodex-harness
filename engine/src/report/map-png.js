@@ -11,7 +11,7 @@ const C = {
   outlet: [192, 57, 43], bar: [40, 40, 40], frame: [180, 190, 198], grid: [236, 240, 243],
 };
 
-class Raster {
+export class Raster {
   constructor(w, h) { this.w = w; this.h = h; this.px = Buffer.alloc(w * h * 3, 255); }
   set(x, y, c) {
     x = Math.round(x); y = Math.round(y);
