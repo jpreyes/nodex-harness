@@ -3,9 +3,10 @@
 // and errors come back with exitCode 2, like an invalid case.
 
 import { resolve, basename } from "node:path";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { validate, show, defaultStore, CASE_TAG } from "../engine/src/index.js";
+import { validate, show, run, defaultStore, CASE_TAG } from "../engine/src/index.js";
+import { join } from "node:path";
 import { hecrasCase, hecrasReachCase } from "../engine/src/import/hecras.js";
 import { applyProfiles } from "../engine/src/reach/reach.js";
 
@@ -51,4 +52,24 @@ export function reachApply(runId, casePath) {
   } catch (e) {
     return { ok: false, exitCode: 2, errors: [{ path: "reach", message: e.message }] };
   }
+}
+
+/**
+ * `nxh export hecras`: the bridge case as a HEC-RAS project (op `export_hecras`, a recorded run whose
+ * files are the project). With `out`, the four files are also copied to that folder, where HEC-RAS can
+ * open them and write its own output next to them.
+ * @param {string} casePath @param {{ out?: string, store?: string }} [flags]
+ */
+export async function exportHecras(casePath, flags = {}) {
+  const store = flags.store ? resolve(flags.store) : defaultStore(resolve(casePath));
+  const out = await run("export_hecras", casePath, { store });
+  if (!out.ok) return out;
+  const dir = join(store, out.runId), names = out.result.hecras.files;
+  let folder = dir;
+  if (flags.out) {
+    folder = resolve(flags.out);
+    mkdirSync(folder, { recursive: true });
+    for (const f of names) copyFileSync(join(dir, f), join(folder, f));
+  }
+  return { ...out, folder, project: join(folder, out.result.hecras.project), files: names.map((f) => join(folder, f)) };
 }

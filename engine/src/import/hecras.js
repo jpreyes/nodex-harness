@@ -234,17 +234,19 @@ export function toBridgeCase(geom, flow, opts = {}) {
 
   // stations from the main-channel lengths (HEC-RAS: length from each section to the next one downstream)
   const sections = [], map = [];
-  let st = 0, lastXs = null, mainDeck = [], mainPiers = [], approach = null;
-  const exp = new Map(), cntr = new Map();
+  let st = 0, lastXs = null, mainDeck = [], mainPiers = [], approach = null, mainWidth = 0;
+  const exp = new Map(), cntr = new Map(), coef = new Map();
   for (const n of nodes) {
     if (n.type === "xs") {
       if (lastXs) st += lastXs.lengths.ch ?? 0;
       const { lob, ch, rob } = n.lengths;
-      if (ch != null && ((lob != null && Math.abs(lob - ch) > 0.01 * ch + 0.01) || (rob != null && Math.abs(rob - ch) > 0.01 * ch + 0.01)))
-        notes.push(`RS ${n.rs}: overbank reach lengths (${lob}/${ch}/${rob}) differ from the channel's; the profile uses the channel length`);
       const name = `RS ${n.rs}`;
       const pts = n.blocked ? applyBlocked(n.pts, n.blocked) : n.pts;
       const sec = { station: +st.toFixed(4), name, pts };
+      // overbank reach lengths that differ from the channel's go with the section (the op weights them by flow, like HEC-RAS)
+      if (ch > 0 && ((lob > 0 && Math.abs(lob - ch) > 0.005) || (rob > 0 && Math.abs(rob - ch) > 0.005)))
+        sec.lengths = { left: lob > 0 ? lob : ch, channel: ch, right: rob > 0 ? rob : ch };
+      if (n.expCntr && Number.isFinite(n.expCntr.exp) && Number.isFinite(n.expCntr.cntr)) coef.set(sec, n.expCntr);
       if (n.banks) sec.banks = n.banks;
       const nn = nOf(n.mann, n.banks, n.pts);
       if (nn != null) sec.n = nn;
@@ -265,25 +267,33 @@ export function toBridgeCase(geom, flow, opts = {}) {
       let at = up.station + (d.dist ?? 0) + (d.width ?? 0) / 2;
       if (!(at > up.station && at < up.station + L)) at = up.station + L / 2;
       const sec = { station: +at.toFixed(4), name: `RS ${n.rs} (puente)`, pts: up.pts };
+      // the reach of the section upstream is cut in two by the bridge section: both halves keep its coefficients,
+      // and its overbank lengths cannot be split between them
+      if (coef.has(up)) coef.set(sec, coef.get(up));
+      if (up.lengths) { notes.push(`${up.name}: overbank reach lengths (${up.lengths.left}/${up.lengths.channel}/${up.lengths.right}) across the bridge are not imported; the channel length is used there`); delete up.lengths; }
       if (up.banks) sec.banks = up.banks;
       if (up.n != null) sec.n = up.n;
       const deck = d.up.filter((p) => p.s != null).map((p) => ({ s: p.s, low: p.low, high: p.high }));
       const piers = (n.piers ?? []).map((p) => pierOf(p, d.width));
       if (n === main) {
-        sec.bridge = true; mainDeck = deck; mainPiers = piers;
+        sec.bridge = true; mainDeck = deck; mainPiers = piers; mainWidth = d.width ?? 0;
         // HEC-RAS bridge layout: the cross section just upstream is the bounding one (section 3); the one before it is the approach (section 4)
         const ups = map.filter((m) => m.kind === "xs");
         if (ups.length >= 2) approach = `RS ${ups[ups.length - 2].rs}`;
       }
-      else sec.otherBridge = { deck, ...(piers.length ? { piers } : {}), deckLength_m: deckLength(deck, up.pts) };
+      else sec.otherBridge = { deck, ...(piers.length ? { piers } : {}), deckLength_m: deckLength(deck, up.pts), ...(d.width > 0 ? { deckWidth_m: d.width } : {}) };
       if ((n.deck?.dn ?? []).some((p, k) => d.up[k] && (p.s !== d.up[k].s || p.low !== d.up[k].low))) notes.push(`RS ${n.rs}: the downstream deck face differs from the upstream one; the upstream face is used`);
       if ((n.piers ?? []).some((p) => p.up.s !== p.dn.s)) notes.push(`RS ${n.rs}: piers are skewed between faces; the upstream station is used`);
       sections.push(sec);
       map.push({ rs: n.rs, station: sec.station, kind: n === main ? "bridge" : "otherBridge" });
     }
   }
-  if (exp.size > 1 || cntr.size > 1) notes.push("expansion/contraction coefficients vary by section; the most common pair is used for the whole reach");
   const mode = (m) => [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  // the most common pair is the reach's; a section with another pair carries its own
+  if (exp.size > 1 || cntr.size > 1) {
+    const e0 = mode(exp), c0 = mode(cntr);
+    for (const [sec, x] of coef) if (x.exp !== e0 || x.cntr !== c0) { sec.Ce = x.exp; sec.Cc = x.cntr; }
+  }
 
   const b = sections.find((s) => s.bridge), deck = mainDeck, piers = mainPiers;
   const nMain = sections[0].n;
@@ -292,6 +302,7 @@ export function toBridgeCase(geom, flow, opts = {}) {
     n: typeof nMain === "number" ? nMain : nMain?.channel ?? (Array.isArray(nMain) ? nMain[0].n : 0.035),
     deck,
     deckLength_m: deckLength(deck, b.pts),
+    ...(mainWidth > 0 ? { deckWidth_m: mainWidth } : {}),
     ...(piers.length ? { piers } : {}),
     ...(exp.size ? { Ce: mode(exp), Cc: mode(cntr) } : {}),
     ...(approach ? { approachSection: approach } : {}),
@@ -311,6 +322,12 @@ export function toBridgeCase(geom, flow, opts = {}) {
     else if (bc?.dn?.type === "known_ws" && Number.isFinite(bc.dn.wse)) w.downstream = { wse_m: bc.dn.wse };
     else if (bc?.dn?.type) notes.push(`downstream boundary "${bc.dn.type}" is not imported; the op uses normal depth`);
     profile = flow.profiles[pi] ?? null;
+    // the other profiles of the flow file come along as informative flow profiles
+    const more = fl.length ? flow.profiles.map((name, k) => ({ name: String(name).slice(0, 40), Q: fl[0].q[k] })).filter((x, k) => k !== pi && x.name && Number.isFinite(x.Q) && x.Q > 0) : [];
+    if (more.length > 20) notes.push(`the flow file has ${more.length + 1} profiles; the first 20 besides "${profile}" are imported`);
+    const seen = new Set();
+    const uniq = more.filter((x) => (seen.has(x.name) ? false : (seen.add(x.name), true))).slice(0, 20);
+    if (uniq.length) w.profiles = uniq;
   }
   return { bridge: w, notes, map, profile };
 }

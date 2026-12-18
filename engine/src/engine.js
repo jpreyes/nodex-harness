@@ -24,6 +24,7 @@ import culvert from "./ops/culvert.js";
 import bridge from "./ops/bridge.js";
 import report from "./ops/report.js";
 import exportKoi from "./ops/export-koi.js";
+import exportHecras from "./ops/export-hecras.js";
 import profiles from "./ops/profiles.js";
 import terrain from "./ops/terrain.js";
 
@@ -34,7 +35,7 @@ function koiProvenance() {
 }
 
 /** @type {Map<string, { name: string, summary: string, needsCase: boolean, run: Function }>} */
-export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow, culvert, bridge, terrain, profiles, report, exportKoi].map((op) => [op.name, op]));
+export const OPS = new Map([normalDepth, watershed, returnPeriod, rainfall, stations, streamflow, designFlow, culvert, bridge, terrain, profiles, report, exportKoi, exportHecras].map((op) => [op.name, op]));
 
 export function capabilities() {
   return {

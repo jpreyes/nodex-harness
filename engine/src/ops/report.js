@@ -336,6 +336,10 @@ function chapterBridge(d, r) {
   d.table([{ head: "Caso", w: 1.8 }, { head: "T", w: 0.7, align: "right" }, { head: "Q m³/s", w: 1.2, align: "right" }, { head: "Nivel m", w: 1.3, align: "right" }, { head: "Revancha m", w: 1.3, align: "right" }, { head: "V m/s", w: 1, align: "right" }, { head: "Froude", w: 1, align: "right" }, { head: "α", w: 0.8, align: "right" }, { head: "Régimen", w: 2 }],
     ks.map((k) => [k.kind === "design" ? "Diseño" : "Verificación", String(k.T), fmt(k.Q, "m3/s"), fmt(k.wse, "m"), fmt(k.freeboard, "m"), fmt(k.velocity, "m/s"), fmt(k.froude, "-", 2), fmt(k.alpha ?? 1, "-", 2), k.regime === "libre" ? "superficie libre" : k.regime]),
     { caption: "Nivel de agua y revancha en el puente", source: `Corrida ${r.adopted.runId}.`, small: true });
+  if (res.profiles?.length)
+    d.table([{ head: "Perfil", w: 2.6 }, { head: "T", w: 0.7, align: "right" }, { head: "Q m³/s", w: 1.2, align: "right" }, { head: "Nivel m", w: 1.3, align: "right" }, { head: "Revancha m", w: 1.3, align: "right" }, { head: "V m/s", w: 1, align: "right" }, { head: "Froude", w: 1, align: "right" }, { head: "Régimen", w: 2 }],
+      res.profiles.map((k) => [k.name, k.T != null ? String(k.T) : "—", fmt(k.Q, "m3/s"), fmt(k.wse, "m"), fmt(k.freeboard, "m"), fmt(k.velocity, "m/s"), fmt(k.froude, "-", 2), k.regime === "libre" ? "superficie libre" : k.regime]),
+      { caption: "Otros perfiles de caudal (informativos: sin verificación de revancha ni socavación)", source: `Corrida ${r.adopted.runId}.`, small: true });
   for (const k of ks.filter((x) => x.split?.length > 1)) {
     const zone = { left: "Planicie izquierda", channel: "Cauce", right: "Planicie derecha" };
     d.table([{ head: "Subsección", w: 3 }, { head: "n", w: 1, align: "right" }, { head: "Área m²", w: 1.4, align: "right" }, { head: "Q m³/s", w: 1.4, align: "right" }, { head: "V m/s", w: 1.2, align: "right" }],

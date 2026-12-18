@@ -105,6 +105,17 @@ test("bridge op: n by subsection (overbanks rougher than the channel) raises the
   assert.ok(c.wse > a.result.cases[0].wse, "rougher overbanks → higher water at the bridge");
   assert.ok(c.alpha > 1 && Math.abs(c.split.reduce((s, x) => s + x.Q, 0) - 180) < 1e-6);
   assert.ok(c.split.find((x) => x.zone === "channel").V > c.split.find((x) => x.zone === "left").V);
+  // each profile row is a section output table: area, top width, friction slope, critical level and the split by zone
+  for (const p of c.profile) {
+    assert.ok(p.A > 0 && p.W > 0 && p.R > 0 && p.Sf > 0 && p.alpha >= 1, JSON.stringify(p));
+    assert.ok(p.crit > p.bed && p.crit < p.energy, "critical level between the bed and the energy line");
+    const z = [p.zones.left, p.zones.channel, p.zones.right].filter(Boolean);
+    assert.ok(Math.abs(z.reduce((s, x) => s + x.Q, 0) - 180) < 0.05, "the zones carry the whole flow");
+    assert.ok(Math.abs(z.reduce((s, x) => s + x.A, 0) - p.A) < 0.05 * p.A, "and add up to the flow area");
+    assert.ok(Math.abs(p.zones.channel.V - p.zones.channel.Q / p.zones.channel.A) < 0.01);
+  }
+  // subcritical here: the water is above the critical level
+  assert.ok(c.profile.every((p) => p.Fr >= 1 || p.wse > p.crit));
   const bad = await run("bridge", writeCase(d, caseOf({ ...base, n: comp.n }), "bad.hidro.json"));
   assert.equal(bad.ok, false);
   assert.match(JSON.stringify(bad.error), /banks/);
@@ -299,4 +310,66 @@ test("bridge op: HEC-18 contrast from the same hydraulics — approach strip at 
   assert.match(JSON.stringify(down.error), /approachSection/);
   const coh = await run("bridge", writeCase(d, caseOf({ ...base, bed: { cohesive: true, gammaS: 1.6 } }), "coh.hidro.json"));
   assert.ok(coh.result.flags.some((f) => f.code === "hec18_not_cohesive") && !coh.result.cases[0].hec18);
+});
+
+test("bridge op: reach lengths and coefficients by section — the pair-by-pair march equals the whole-reach step, and weights lengths by flow", async () => {
+  const d = tmp();
+  const banks = (s) => ({ ...s, banks: [30, 60] });
+  const base = { ...valley(104.5), Q: { design: 180 }, n: { left: 0.06, channel: 0.035, right: 0.06 }, downstream: { wse_m: 102.6 } };
+  base.sections = base.sections.map(banks);
+  const go = async (b, name) => { const r = await run("bridge", writeCase(d, caseOf(b), name)); assert.equal(r.ok, true, JSON.stringify(r.error)); return r.result; };
+  const lv = (r) => r.cases[0].profile.map((p) => p.wse);
+  const same = (a, b, tol = 2e-3) => a.every((x, i) => Math.abs(x - b[i]) <= tol);
+  const ref = await go(base, "ref.hidro.json");
+  assert.equal(ref.cases[0].profile[0].reach.length, 100);
+  assert.equal(ref.cases[0].profile.at(-1).reach, null);
+  // the same lengths and coefficients written section by section: the same profile
+  const own = await go({ ...base, sections: base.sections.map((s) => ({ ...s, lengths: { left: 100, channel: 100, right: 100 }, Cc: 0.1, Ce: 0.3 })) }, "own.hidro.json");
+  assert.ok(same(lv(own), lv(ref)), `${lv(own)} vs ${lv(ref)}`);
+  assert.ok(own.bridge.sections === 5 && own.values[0].assumptions.some((a) => /ponderadas por el caudal/.test(a)));
+  // a channel length of 200 m at every section is the reach with the stations 200 m apart
+  const far = await go({ ...base, sections: base.sections.map((s) => ({ ...s, station: 2 * s.station })) }, "far.hidro.json");
+  const len = await go({ ...base, sections: base.sections.map((s) => ({ ...s, lengths: { channel: 200 } })) }, "len.hidro.json");
+  assert.ok(same(lv(len), lv(far)), `${lv(len)} vs ${lv(far)}`);
+  assert.ok(lv(far)[0] > lv(ref)[0], "a longer reach loses more head");
+  // longer overbanks: the weighted length sits between the channel's and the overbanks', nearer the channel's (it carries more flow)
+  const ob = await go({ ...base, sections: base.sections.map((s) => ({ ...s, lengths: { left: 160, channel: 100, right: 160 } })) }, "ob.hidro.json");
+  const L = ob.cases[0].profile[0].reach;
+  assert.ok(L.length > 100 && L.length < 130 && L.left === 160 && L.channel === 100, JSON.stringify(L));
+  assert.ok(lv(ob)[0] > lv(ref)[0] && lv(ob)[0] < lv(far)[0]);
+  // coefficients by section equal to the same coefficients for the reach; larger ones raise the water upstream of the bridge
+  const g = await go({ ...base, Cc: 0.3, Ce: 0.5 }, "g.hidro.json");
+  const s = await go({ ...base, sections: base.sections.map((x) => ({ ...x, Cc: 0.3, Ce: 0.5 })) }, "s.hidro.json");
+  assert.ok(same(lv(s), lv(g)));
+  assert.ok(lv(g)[0] >= lv(ref)[0]);
+  const bad = await run("bridge", writeCase(d, caseOf({ ...base, sections: base.sections.map((x) => ({ ...x, lengths: { channel: -5 }, Ce: 3 })) }), "bad.hidro.json"));
+  assert.equal(bad.ok, false);
+  assert.match(JSON.stringify(bad.error), /lengths/);
+});
+
+test("bridge op: more flow profiles — same hydraulics, informative, design and verification untouched", async () => {
+  const d = tmp();
+  const { manifest } = writeRun({
+    store: join(d, ".nxh", "runs"), op: "design_flow", caseInfo: { path: join(d, "c.hidro.json"), bytes: Buffer.from("{}") },
+    result: { op: "design_flow", values: [{ id: "q_design_T100", value: 180 }, { id: "q_design_T150", value: 240 }, { id: "q_design_T10", value: 90 }] },
+    status: "ok", error: null, startedAt: new Date(), finishedAt: new Date(), externals: {},
+  });
+  const ad = { design_flow: { runId: manifest.runId, justification: "HU sintético" } };
+  const plain = await run("bridge", writeCase(d, caseOf(valley(104.5), ad), "c.hidro.json"));
+  const b = { ...valley(104.5), profiles: [{ T: 10 }, { name: "igual al de diseño", Q: 180 }, { name: "crecida 2023", Q: 300 }] };
+  const out = await run("bridge", writeCase(d, caseOf(b, ad), "c.hidro.json"));
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const r = out.result;
+  assert.deepEqual(r.cases.map((c) => [c.kind, c.wse]), plain.result.cases.map((c) => [c.kind, c.wse]));
+  assert.deepEqual(r.checks, plain.result.checks);
+  assert.deepEqual(r.profiles.map((p) => [p.name, p.T ?? null, p.Q]), [["T=10", 10, 90], ["igual al de diseño", null, 180], ["crecida 2023", null, 300]]);
+  assert.ok(Math.abs(r.profiles[1].wse - r.cases[0].wse) < 1e-9);
+  assert.ok(r.profiles[0].wse < r.profiles[1].wse && r.profiles[1].wse < r.profiles[2].wse);
+  assert.equal(r.profiles[0].profile.length, 5);
+  assert.ok(r.values.some((v) => v.id === "wse_profile_3" && v.value === r.profiles[2].wse));
+  const miss = await run("bridge", writeCase(d, caseOf({ ...valley(104.5), profiles: [{ T: 25 }] }, ad), "c.hidro.json"));
+  assert.equal(miss.ok, false);
+  assert.match(JSON.stringify(miss.error), /q_design_T25/);
+  const dup = await run("bridge", writeCase(d, caseOf({ ...valley(104.5), Q: { design: 100 }, profiles: [{ Q: 50 }, { Q: 50 }] }), "x.hidro.json"));
+  assert.equal(dup.ok, false);
 });

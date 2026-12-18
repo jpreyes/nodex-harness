@@ -285,3 +285,81 @@ test("hecrasCase with results: hecrasModel and hecrasCheck filled; the bridge op
   const o2 = await run("bridge", writeCase(d, bare, "b.hidro.json"));
   assert.ok(o2.result.flags.some((f) => f.code === "no_hecras_check" && /sint\.g01, RS 190/.test(f.message)), JSON.stringify(o2.result.flags));
 });
+
+// ------------------------------------------------------------------ export to HEC-RAS (§4.14)
+const exValley = () => {
+  const sec = (st) => ({ station: st, banks: [30, 60], pts: [{ s: 0, z: 106 - 0.002 * st }, { s: 20, z: 101.5 - 0.002 * st }, { s: 30, z: 100 - 0.002 * st }, { s: 60, z: 100 - 0.002 * st }, { s: 70, z: 101.5 - 0.002 * st }, { s: 90, z: 106 - 0.002 * st }] });
+  const S = [0, 100, 200, 300, 400].map(sec); S[2].bridge = true;
+  S[0].lengths = { left: 140, channel: 100, right: 120 }; S[0].Cc = 0.2; S[0].Ce = 0.4;
+  S[3].ineffective = { left: { s: 20, elev: 101.2 } };
+  return { contract: "hidro/0.1", name: "Puente de exportación — prueba", structure: { type: "bridge", roadCategory: "collector" },
+    inputs: { bridge: { sections: S, n: { left: 0.06, channel: 0.035, right: 0.06 }, lowChord_m: 104.5, deckTop_m: 105.6, deckWidth_m: 8,
+      piers: [{ s: 45, width_m: 1.2, length_m: 8, shape: "circular" }], bed: { D50_mm: 25 }, Q: { design: 180, verification: 240 }, downstream: { slope: 0.002 },
+      profiles: [{ name: "Crecida 2023", Q: 120 }, { name: "Q, medio = anual", Q: 30 }] } } };
+};
+
+test("export_hecras: the case as a HEC-RAS project that reads back and gives the same water levels", async () => {
+  const d = tmp();
+  const p = writeCase(d, exValley(), "ex.hidro.json");
+  const out = await run("export_hecras", p);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  const h = out.result.hecras;
+  assert.deepEqual(h.files.map((f) => f.split(".").pop()), ["prj", "g01", "f01", "p01"]);
+  // our bridge section has its own ground: it is written at both faces of the deck, the bridge between them
+  assert.deepEqual(h.nodes.map((n) => `${n.rs}:${n.kind}${n.face ? `/${n.face}` : ""}`), ["400:xs", "300:xs", "205:xs/up", "200:bridge", "195:xs/down", "100:xs", "0:xs"]);
+  assert.deepEqual(h.profiles, [{ name: "Diseno T 100", Q: 180 }, { name: "Verif T 150", Q: 240 }, { name: "Crecida 2023", Q: 120 }, { name: "Q medio anual", Q: 30 }]);
+  for (const code of ["bridge_faces_copied", "pier_shape_not_exported", "no_gis", "regime_subcritical"]) assert.ok(out.result.flags.some((f) => f.code === code), code);
+  const dir = join(d, ".nxh", "runs", out.runId);
+  const g = readFileSync(join(dir, h.files[1]), "latin1"), f = readFileSync(join(dir, h.files[2]), "latin1");
+  assert.ok(!/[^\x00-\x7f]/.test(g) && g.includes("\r\n"), "plain ASCII with CRLF, as HEC-RAS writes it");
+  assert.match(g, /Type RM Length L Ch R = 1 ,400 {5},140,100,120/);
+  assert.match(g, /Exp\/Cntr=0\.4,0\.2/);
+  assert.match(g, /Type RM Length L Ch R = 3 ,200 {5},,,/);
+  assert.match(g, /#XS Ineff= 1 ,-1 /);
+  assert.match(readFileSync(join(dir, h.files[3]), "latin1"), /Subcritical Flow/);
+  assert.match(f, /Dn Slope=0\.002/);
+  const geom = parseGeometry(g);
+  const br = geom.reaches[0].nodes.find((n) => n.type === "bridge");
+  assert.equal(br.deck.width, 8);
+  assert.deepEqual(br.piers.map((x) => [x.up.s, x.up.widths[0]]), [[45, 1.2]]);
+  assert.deepEqual(parseFlow(f).flows[0].q, [180, 240, 120, 30]);
+
+  // back through the importer: the lengths, the coefficients and the other profiles come along, and the levels agree
+  const back = hecrasCase(g, f, { caseTag: "hidro/0.1" });
+  const b = back.caseData.inputs.bridge;
+  assert.deepEqual(b.sections[0].lengths, { left: 140, channel: 100, right: 120 });
+  assert.deepEqual([b.sections[0].Cc, b.sections[0].Ce, b.Cc, b.Ce], [0.2, 0.4, 0.1, 0.3]);
+  assert.deepEqual(b.profiles, [{ name: "Verif T 150", Q: 240 }, { name: "Crecida 2023", Q: 120 }, { name: "Q medio anual", Q: 30 }]);
+  assert.equal(b.deckWidth_m, 8);
+  const c2 = { ...back.caseData, structure: { type: "bridge", roadCategory: "collector" } };
+  c2.inputs.bridge = { ...b, bed: { D50_mm: 25 } };
+  const a1 = await run("bridge", p), a2 = await run("bridge", writeCase(d, c2, "back.hidro.json"));
+  assert.equal(a2.ok, true, JSON.stringify(a2.error));
+  const up = (r) => r.result.cases[0].profile[0].wse, dn = (r) => r.result.cases[0].profile.at(-1).wse;
+  assert.ok(Math.abs(up(a1) - up(a2)) < 0.03 && Math.abs(dn(a1) - dn(a2)) < 0.005, `${up(a1)} vs ${up(a2)}; ${dn(a1)} vs ${dn(a2)}`);
+  assert.ok(Math.abs(a1.result.profiles[0].wse - a2.result.profiles[1].wse) < 0.03);
+});
+
+test("export_hecras: a model imported from HEC-RAS goes back with its own river stations; only bridges are exported; CLI --out", async () => {
+  const d = tmp();
+  const src = exValley();
+  const first = await run("export_hecras", writeCase(d, src, "a.hidro.json"));
+  const dir = join(d, ".nxh", "runs", first.runId), fl = first.result.hecras.files;
+  const back = hecrasCase(readFileSync(join(dir, fl[1]), "latin1"), readFileSync(join(dir, fl[2]), "latin1"), { caseTag: "hidro/0.1" });
+  const c = { ...back.caseData, structure: { type: "bridge", roadCategory: "collector" } };
+  c.inputs.bridge = { ...c.inputs.bridge, bed: { D50_mm: 25 } };
+  const p2 = writeCase(d, c, "b.hidro.json");
+  const again = await run("export_hecras", p2);
+  assert.equal(again.ok, true, JSON.stringify(again.error));
+  // the bridge section copies the one upstream: no faces are added, and the river stations are the model's
+  assert.deepEqual(again.result.hecras.nodes.map((n) => `${n.rs}:${n.kind}`), ["400:xs", "300:xs", "205:xs", "200:bridge", "195:xs", "100:xs", "0:xs"]);
+  assert.ok(!again.result.flags.some((f) => f.code === "bridge_faces_copied"));
+  const outDir = join(d, "ras");
+  const r = nxh("export", "hecras", p2, "--out", outDir, "--json");
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.ok(j.project.endsWith(".prj") && j.files.length === 4 && j.files.every((x) => existsSync(x)) && j.folder === outDir);
+  const cul = await run("export_hecras", writeCase(d, { contract: "hidro/0.1", name: "A", structure: { type: "culvert", roadCategory: "collector" }, inputs: {} }, "c.hidro.json"));
+  assert.equal(cul.ok, false);
+  assert.match(JSON.stringify(cul.error), /bridge cases/);
+});

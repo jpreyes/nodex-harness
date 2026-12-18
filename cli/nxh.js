@@ -8,7 +8,7 @@ import { startMapServer, openBrowser } from "./map/server.js";
 import { adoptRun, newCase, caseStatus, setCaseField } from "./case.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setProgressSink } from "../engine/src/progress.js";
-import { importHecras, reachApply } from "./case-io.js";
+import { importHecras, exportHecras, reachApply } from "./case-io.js";
 import { streams as streamsCmd, printStreams } from "./streams.js";
 
 const USAGE = `usage: nxh <command> [--json]
@@ -37,6 +37,10 @@ commands:
                                      sections go to inputs.reach (on the model's GIS cut lines, or on
                                      the case's drawn axis by station) and the bridge reads them
                                      (inputs.bridge.fromReach)
+  export hecras <case.hidro.json> [--out <folder>]
+                                     the bridge and its reach as a HEC-RAS steady-flow project in text
+                                     (.prj, .g01, .f01, .p01) with every flow profile; a recorded run.
+                                     --out copies the project to a folder to open it in HEC-RAS
   reach apply <profilesRunId> --case <case.hidro.json>
                                      write the ground points of a profiles run (DEM or survey) into
                                      inputs.reach.sections, with the run as their provenance
@@ -142,6 +146,14 @@ function human(cmd, out) {
       for (const t of out.todo) console.log(`· falta ${t}`);
       break;
     }
+    case "export hecras": {
+      const h = out.result.hecras;
+      console.log(`${out.runId} · proyecto HEC-RAS: ${out.project}`);
+      console.log(`  ${h.river}/${h.reach} · ${h.nodes.filter((n) => n.kind === "xs").length} secciones, ${h.nodes.filter((n) => n.kind !== "xs").length} puente(s)${h.crs ? ` · ${h.crs}` : ""}`);
+      for (const p of h.profiles) console.log(`  perfil ${p.name.padEnd(16)} Q ${fmt(p.Q)} m³/s`);
+      for (const f of out.result.flags) console.log(`⚠ ${f.message}`);
+      break;
+    }
     case "reach apply":
       console.log(`${out.case}: ${out.applied.length} sección(es) con los puntos de ${out.runId} (${out.applied.join(", ")})`);
       for (const x of out.skipped) console.log(`⚠ ${x.id}: ${x.why}`);
@@ -168,7 +180,7 @@ function human(cmd, out) {
     case "flood":
       console.log(`${out.runId} · ${out.method}`);
       for (const c of out.cases) {
-        console.log(`  ${c.kind === "design" ? "diseño" : "verificación"} T=${c.T ?? "?"} · Q ${fmt(c.Q)} m³/s · superficie ${c.area_m2 != null ? `${c.area_m2} m²` : "—"}`);
+        console.log(`  ${c.kind === "extra" ? c.name : `${c.kind === "design" ? "diseño" : "verificación"} T=${c.T ?? "?"}`} · Q ${fmt(c.Q)} m³/s · superficie ${c.area_m2 != null ? `${c.area_m2} m²` : "—"}`);
         for (const s of c.sections) console.log(`      ${String(s.name).padEnd(12)} est. ${fmt(s.station).padStart(8)}  nivel ${fmt(s.wse).padStart(8)} m  prof. ${fmt(s.depth).padStart(6)} m  ancho ${fmt(s.topWidth).padStart(7)} m  V ${s.V != null ? fmt(s.V) : "—"} m/s${s.open.left || s.open.right ? "  ⚠ sección corta" : ""}`);
       }
       for (const n of out.notes) console.log(`⚠ ${n.message}`);
@@ -263,6 +275,11 @@ async function main() {
       if (flags.json) { const { exitCode, ...b } = o; process.stdout.write(JSON.stringify(b, null, 2) + "\n"); } else printStreams(o);
       return o.exitCode ?? (o.ok ? 0 : 1);
     }
+    case "export":
+      if (rest[0] !== "hecras" || !rest[1]) { console.error(USAGE); return 2; }
+      key = "export hecras";
+      out = await exportHecras(rest[1], flags);
+      break;
     case "import":
       if (rest[0] !== "hecras" || !rest[1]) { console.error(USAGE); return 2; }
       key = "import hecras";

@@ -66,7 +66,8 @@ const area = (ring) => { let a = 0; for (let i = 0; i < ring.length; i++) { cons
  * @returns {{ ok: true, cases: any[], notes: string[] } | { ok: false, reason: string }}
  */
 export function floodExtent({ snapshot, result }) {
-  const cases = result?.cases;
+  // design and verification, then the informative flow profiles of the run (result.profiles, 0.19.0)
+  const cases = Array.isArray(result?.cases) ? [...result.cases, ...(result.profiles ?? [])] : result?.cases;
   if (!Array.isArray(cases) || !cases.some((c) => Array.isArray(c.profile))) return { ok: false, reason: "la corrida no tiene un perfil de niveles por sección" };
   const reach = snapshot?.inputs?.reach;
   if (!result?.bridge?.fromReach || !isObj(reach) || !Array.isArray(reach.axis) || !Array.isArray(reach.sections)) {
@@ -111,7 +112,7 @@ export function floodExtent({ snapshot, result }) {
       polygon = ring.map(f.inv).map(([lon, lat]) => [round(lon, 7), round(lat, 7)]);
     }
     for (const r of rows) for (const w of r.wet) { w.coords = w._m.map(f.inv).map(([lon, lat]) => [round(lon, 7), round(lat, 7)]); delete w._m; }
-    out.push({ kind: cs.kind, T: cs.T ?? null, Q: cs.Q ?? null, polygon, area_m2, sections: rows });
+    out.push({ kind: cs.kind, ...(cs.name ? { name: cs.name } : {}), T: cs.T ?? null, Q: cs.Q ?? null, polygon, area_m2, sections: rows });
   }
   if (!out.some((c) => c.sections.length)) return { ok: false, reason: "ninguna sección del perfil tiene su línea y su terreno en el tramo de la corrida" };
   const TEXT = {
@@ -130,7 +131,7 @@ export function floodExtent({ snapshot, result }) {
 export function floodGeoJson(extent, { runId = null } = {}) {
   const features = [];
   for (const c of extent.cases) {
-    if (c.polygon) features.push({ type: "Feature", properties: { role: "extent", runId, kind: c.kind, T: c.T, Q: c.Q, area_m2: c.area_m2 }, geometry: { type: "Polygon", coordinates: [[...c.polygon, c.polygon[0]]] } });
+    if (c.polygon) features.push({ type: "Feature", properties: { role: "extent", runId, kind: c.kind, ...(c.name ? { name: c.name } : {}), T: c.T, Q: c.Q, area_m2: c.area_m2 }, geometry: { type: "Polygon", coordinates: [[...c.polygon, c.polygon[0]]] } });
     for (const s of c.sections) for (const w of s.wet) {
       features.push({ type: "Feature", properties: { role: "wet", runId, kind: c.kind, T: c.T, section: s.id, station: s.station, wse: s.wse, depth: w.depth, width: w.width, V: s.V, main: w.main }, geometry: { type: "LineString", coordinates: w.coords } });
     }

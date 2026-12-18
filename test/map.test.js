@@ -218,6 +218,10 @@ test("nxh map page: responsive layout hooks (narrow map, foldable legend, hideab
   assert.match(html, /\.leaflet-control-attribution \{ max-width: calc\(var\(--mapw/);
   assert.match(html, /#demBox \{ max-width: calc\(var\(--mapw/);
   assert.match(html, /id="condBox"/);
+  // the hydraulic views, in the order of HEC-RAS: geometric data, steady flow, plan, results
+  for (const v of ["basin", "terrain", "geom", "flow", "plan", "results"]) assert.match(html, new RegExp(`data-view="${v}"`));
+  for (const id of ["dockTabs", "tblSummary", "tblDetail", "tblNotes", "statusbar"]) assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(html, /src="\/shell\.js"/);
   assert.match(js, /attributionControl: false/);
   assert.match(js, /legend\.setPosition\(narrow \? "topright" : "bottomright"\)/);
   assert.match(js, /new ResizeObserver/);

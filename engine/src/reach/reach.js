@@ -9,6 +9,18 @@ export const SOURCES = ["dem", "project_dem", "survey", "terrain", "hecras", "ma
 export const ID_RE = /^[A-Za-z0-9_.+-]{1,32}$/;
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const num = (v) => typeof v === "number" && Number.isFinite(v);
+/** Reach lengths of a section to the next one downstream: { left?, channel?, right? } in m. */
+export function lengthsError(L) {
+  if (L == null) return null;
+  const ok = isObj(L) && ["left", "channel", "right"].every((k) => L[k] == null || (num(L[k]) && L[k] > 0)) && ["left", "channel", "right"].some((k) => L[k] != null);
+  return ok ? null : "lengths: { left?, channel?, right? } — reach lengths to the next section downstream, m (> 0); what is missing is the distance between stations";
+}
+/** Contraction and expansion coefficients of a section (they act on the reach to the next one downstream). */
+export function coefError(s) {
+  for (const k of ["Cc", "Ce"]) if (s[k] != null && !(num(s[k]) && s[k] >= 0 && s[k] <= 1)) return `${k}: ${k === "Cc" ? "contraction" : "expansion"} coefficient of the reach to the next section downstream, 0 to 1`;
+  return null;
+}
+
 const okLonLat = (p) => Array.isArray(p) && p.length === 2 && num(p[0]) && num(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
 const okN = (v) => num(v) && v > 0 && v < 0.3;
 const okRug = (n) => okN(n) || (isObj(n) && okN(n.channel) && (n.left == null || okN(n.left)) && (n.right == null || okN(n.right)))
@@ -44,6 +56,8 @@ export function checkReach(r) {
     if (s.banks != null && !okBanks(s.banks)) e.push(`${at}.banks: [left bank station, right bank station] (m)`);
     if (s.n != null && !okRug(s.n)) e.push(`${at}.n: number, { left, channel, right } or [{ s, n }]`);
     if (s.ineffective != null && !(isObj(s.ineffective) && okSide(s.ineffective.left) && okSide(s.ineffective.right))) e.push(`${at}.ineffective: { left?: { s, elev }, right?: { s, elev } }`);
+    const le = lengthsError(s.lengths) ?? coefError(s);
+    if (le) e.push(`${at}.${le}`);
     if (s.provenance != null && !isObj(s.provenance)) e.push(`${at}.provenance: object`);
   });
   return e;
@@ -54,7 +68,8 @@ const zMin = (pts) => Math.min(...pts.map((p) => p.z));
 /** What the hydraulics read from a reach (the stale-run check of `report` compares this, not the map lines). */
 export function hydraulicReach(r) {
   if (!isObj(r) || !Array.isArray(r.sections)) return null;
-  return { n: r.n ?? null, sections: r.sections.map((s) => ({ id: s.id, station: s.station, pts: s.pts ?? null, banks: s.banks ?? null, n: s.n ?? null, ineffective: s.ineffective ?? null, otherBridge: s.otherBridge ?? null })) };
+  return { n: r.n ?? null, sections: r.sections.map((s) => ({ id: s.id, station: s.station, pts: s.pts ?? null, banks: s.banks ?? null, n: s.n ?? null, ineffective: s.ineffective ?? null, otherBridge: s.otherBridge ?? null,
+    ...(s.lengths ? { lengths: s.lengths } : {}), ...(s.Cc != null ? { Cc: s.Cc } : {}), ...(s.Ce != null ? { Ce: s.Ce } : {}) })) };
 }
 
 /** Provenance flags of the sections a run uses. */
@@ -104,6 +119,7 @@ export function bridgeFromReach(caseData) {
     station: s.station, name: s.name ?? s.id, pts: s.pts,
     ...(s.banks ? { banks: s.banks } : {}), ...(s.n != null ? { n: s.n } : {}),
     ...(s.ineffective ? { ineffective: s.ineffective } : {}), ...(s.otherBridge ? { otherBridge: s.otherBridge } : {}),
+    ...(s.lengths ? { lengths: s.lengths } : {}), ...(s.Cc != null ? { Cc: s.Cc } : {}), ...(s.Ce != null ? { Ce: s.Ce } : {}),
     ...(s.id === fr.bridgeSection ? { bridge: true } : {}),
   }));
   const w = { ...rest, n: nReach ?? secs.find((s) => s.n != null).n, sections };
