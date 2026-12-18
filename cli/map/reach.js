@@ -22,11 +22,13 @@ let tool = "none";     // "axis" | "addsec" | "culvert" | "none"
 let bankPick = null;   // "left" | "right" while picking a bank on the chart
 let editPts = false;
 let runSel = null, runDetail = null;
+let floodData = null;  // GET /api/flood of the selected run: { ok, cases, method, notes } or { ok: false, error }
+let floodShow = "auto"; // "auto" (the design flow) | "none" | index of the flow case
 let upload = null;     // last /api/upload response
 let structKind = null;
 let fitted = false;    // the map is fitted to the reach the first time a reach mode opens
 
-const layers = { gis: L.layerGroup().addTo(map), reach: L.layerGroup().addTo(map), secs: L.layerGroup().addTo(map), edit: L.layerGroup().addTo(map) };
+const layers = { flood: L.layerGroup().addTo(map), gis: L.layerGroup().addTo(map), reach: L.layerGroup().addTo(map), secs: L.layerGroup().addTo(map), edit: L.layerGroup().addTo(map) };
 
 // ------------------------------------------------------------------ helpers
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -85,9 +87,11 @@ async function loadReach({ fit = false, keepDraft = false } = {}) {
 
 async function loadRun() {
   runDetail = null;
+  floodData = null;
   if (!runSel) return;
   const j = await api(`/api/run?id=${encodeURIComponent(runSel)}`);
   if (j.ok) runDetail = j;
+  if (j.ok && j.op === "bridge" && j.status === "ok") floodData = await api(`/api/flood?id=${encodeURIComponent(runSel)}`);
 }
 
 function fitReach() {
@@ -168,6 +172,59 @@ async function saveReach() {
   flash("ok", `Tramo guardado en el caso (${j.reach.sections.length} secciones).${j.warnings?.length ? " " + j.warnings.join(" ") : ""}`);
   await loadReach({ keepDraft: false });
   return true;
+}
+
+// ------------------------------------------------------------------ flood extent of the selected run
+const V_CLASSES = [[1, "#ffe45c", "< 1"], [2, "#ffb000", "1 – 2"], [3, "#ff6a00", "2 – 3"], [4, "#e02020", "3 – 4"], [Infinity, "#8b0000", "> 4"]];
+const vColor = (v) => (Number.isFinite(v) ? V_CLASSES.find((c) => v < c[0])[1] : "#9aa3ad");
+/** The flow case on the map: the design one by default. */
+function floodCase() {
+  if (!floodData?.ok || floodShow === "none") return null;
+  const cs = floodData.cases;
+  return floodShow === "auto" ? cs.find((c) => c.kind === "design") ?? cs[0] : cs[Number(floodShow)] ?? null;
+}
+const kindLabel = (c) => `${c.kind === "design" ? "diseño" : "verificación"}${c.T != null ? ` T=${c.T}` : ""}`;
+
+function drawFlood() {
+  layers.flood.clearLayers();
+  const c = mode === "struct" && structKind === "bridge" ? floodCase() : null;
+  if (!c) return;
+  if (c.polygon) {
+    L.polygon(c.polygon.map(([lon, lat]) => [lat, lon]), { color: "#0a5cff", weight: 1.5, fillColor: "#2f8cff", fillOpacity: 0.38, interactive: false }).addTo(layers.flood);
+  }
+  for (const s of c.sections) {
+    for (const w of s.wet) {
+      const tip = `${s.name} · ${fmtSt(s.station)} · nivel ${nf(s.wse, 2)} m · profundidad ${nf(w.depth, 2)} m · ancho ${nf(w.width, 1)} m${s.V != null ? ` · V ${nf(s.V, 2)} m/s` : ""}${w.main ? "" : " · zona separada del cauce"}`;
+      L.polyline(w.coords.map(([lon, lat]) => [lat, lon]), { color: vColor(s.V), weight: w.main ? 11 : 7, opacity: 0.95, dashArray: w.main ? null : "3 9" }).bindTooltip(tip, { sticky: true }).addTo(layers.flood);
+    }
+    // the water reaches the end of the surveyed ground: the real edge is further out
+    const ends = s.wet.flatMap((w) => [w.coords[0], w.coords[w.coords.length - 1]]);
+    for (const [on, ll] of [[s.open.left, ends[0]], [s.open.right, ends[ends.length - 1]]]) {
+      if (on) L.circleMarker([ll[1], ll[0]], { radius: 7, color: "#ff3b30", weight: 3, fillColor: "#fff", fillOpacity: 1 }).bindTooltip(`${s.name}: el agua llega al extremo de la sección; el borde real queda más afuera`).addTo(layers.flood);
+    }
+  }
+}
+
+function floodBox() {
+  const box = el("div", {});
+  box.append(el("h2", {}, "Mancha de inundación"));
+  if (!floodData) return box;
+  if (!floodData.ok) { box.append(el("div", { class: "muted small" }, `Sin mancha para esta corrida: ${floodData.error}.`)); return box; }
+  const cs = floodData.cases;
+  const cur = floodCase();
+  const s = select([["none", "no mostrar"], ...cs.map((c, i) => [String(i), `${kindLabel(c)} · Q ${nf(c.Q, 1)} m³/s`])], cur ? String(cs.indexOf(cur)) : "none");
+  s.addEventListener("change", () => { floodShow = s.value; renderAll(); });
+  box.append(s);
+  if (cur) {
+    const t = el("table", { class: "list" }, el("tr", {}, el("th", {}, "sección"), el("th", {}, "prof. (m)"), el("th", {}, "ancho (m)"), el("th", {}, "V (m/s)")));
+    for (const x of cur.sections) t.append(el("tr", {}, el("td", {}, `${x.name}${x.open.left || x.open.right ? " ⚠" : ""}`), el("td", {}, nf(x.depth, 2)), el("td", {}, nf(x.topWidth, 1)), el("td", {}, x.V != null ? nf(x.V, 2) : "—")));
+    box.append(t);
+    if (cur.area_m2 != null) box.append(el("div", { class: "small" }, `Superficie del contorno: ${nf(cur.area_m2, 0)} m²`));
+    box.append(el("div", { class: "small" }, "Velocidad media (m/s): ", ...V_CLASSES.flatMap(([, col, text]) => [el("i", { style: `display:inline-block;width:14px;height:6px;background:${col};margin:0 3px 1px 8px` }), text])));
+  }
+  box.append(el("div", { class: "small muted" }, `${floodData.method}. Corrida ${floodData.runId}.`));
+  for (const n of floodData.notes) box.append(el("div", { class: "flag" }, el("b", {}, n.code), n.message));
+  return box;
 }
 
 // ------------------------------------------------------------------ map
@@ -698,7 +755,7 @@ function runsBox() {
     const cs = res.cases ?? [];
     const pt = el("table", { class: "list" }, el("tr", {}, el("th", {}, "sección"), el("th", {}, "estación"), el("th", {}, "lecho"), ...cs.map((c) => el("th", {}, `WSE ${c.kind === "design" ? "dis." : "ver."} T=${c.T}`))));
     (cs[0]?.profile ?? []).forEach((p, i) => pt.append(el("tr", {}, el("td", {}, p.name ?? ""), el("td", {}, fmtSt(p.station)), el("td", {}, nf(p.bed, 2)), ...cs.map((c) => el("td", {}, nf(c.profile[i]?.wse, 2))))));
-    box.append(el("div", { class: "small muted" }, "Nivel por sección (m)"), pt);
+    box.append(el("div", { class: "small muted" }, "Nivel por sección (m)"), pt, floodBox());
   } else {
     const t2 = el("table", {});
     for (const c of res.cases ?? []) t2.append(el("tr", {}, el("td", {}, `${c.kind === "design" ? "Diseño" : "Verificación"} T=${c.T}: Q ${nf(c.Q, 2)} m³/s`), el("td", { class: "v" }, `He ${nf(c.He, 2)} m (${c.control === "inlet" ? "entrada" : "salida"})${Number.isFinite(c.hwElev) ? ` · HW ${nf(c.hwElev, 2)} m` : ""}`)));
@@ -840,6 +897,7 @@ function renderAll() {
   if (mode === "struct") renderStructPanel();
   renderImport();
   drawReach();
+  drawFlood();
   if (mode !== "basin") { renderXS(); renderLP(); }
   window.dispatchEvent(new CustomEvent("nxh:reach"));
 }

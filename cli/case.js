@@ -15,10 +15,10 @@
 // Neither is a run: nothing goes to the run store. Errors exit with 2, like an invalid case.
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { resolve, dirname, join } from "node:path";
+import { resolve, dirname, join, basename } from "node:path";
 import { show, runs, defaultStore, CASE_TAG, CONTRACT_VERSION } from "../engine/src/index.js";
 import { validateCase, STRUCTURE_TYPES, ROAD_CATEGORIES } from "../engine/src/case.js";
-import { RUN_ID_RE } from "../engine/src/run-store.js";
+import { RUN_ID_RE, caseOfRun, runOfCase } from "../engine/src/run-store.js";
 import { DEPENDS, canon } from "../engine/src/ops/report.js";
 
 /** Ops whose run the engine reads from `adopted` (report, export_koi, design_flow, culvert, bridge, profiles). */
@@ -72,7 +72,10 @@ export function adoptRun({ casePath, op, runId, justification, dryRun = false })
     if (!v.ok) return { ok: false, exitCode: 2, errors: v.errors };
     const text = caseText(next, cur.eol);
     if (!dryRun) writeFileSync(cp, text);
-    return { ok: true, case: cp, op, adopted: next.adopted[op], previous, dryRun: !!dryRun, changed: text !== cur.text, ...(dryRun ? { text } : {}) };
+    // cases of one folder share a store: adopting a run of another case is allowed, and said
+    const from = caseOfRun(s.manifest);
+    const foreign = from && !runOfCase(s.manifest, cp) ? { fromCase: from, warnings: [`la corrida ${runId} se hizo con el caso ${from}, no con ${basename(cp)}`] } : {};
+    return { ok: true, case: cp, op, adopted: next.adopted[op], previous, dryRun: !!dryRun, changed: text !== cur.text, ...foreign, ...(dryRun ? { text } : {}) };
   } catch (e) {
     return fail("adopt", e.message);
   }
@@ -205,7 +208,8 @@ export function caseStatus(casePath) {
     try { data = readCaseText(cp).data; } catch (e) { return fail("case", `not valid JSON: ${e.message}`); }
     const v = validateCase(data);
     const store = defaultStore(cp);
-    const all = runs(store).runs; // newest first
+    const listed = runs(store, { casePath: cp });
+    const all = listed.runs; // this case's runs, newest first
     const latestOf = (op) => all.find((r) => r.op === op) ?? null;
     const type = data.structure?.type;
     const work = type === "culvert" || type === "bridge" ? [type] : [];
@@ -244,6 +248,7 @@ export function caseStatus(casePath) {
         out.state = "stale";
         out.issues.push(`los insumos de ${key} cambiaron en el caso después de la corrida ${m.runId}: vuelva a correrla y adóptela`);
       } else out.state = r?.quality === "verify" || r?.compliant === false ? "verify" : "ok";
+      if (!runOfCase(m, cp)) out.issues.push(`la corrida adoptada ${m.runId} se hizo con el caso ${caseOfRun(m)}, no con este`);
       if (m.contractVersion !== CONTRACT_VERSION) out.issues.push(`la corrida es del contrato ${m.contractVersion} (el actual es ${CONTRACT_VERSION})`);
       return out;
     };
@@ -303,7 +308,7 @@ export function caseStatus(casePath) {
     return {
       ok: true, case: cp, store, contractVersion: CONTRACT_VERSION, valid: v.ok, errors: v.errors, warnings: v.warnings,
       name: data.name ?? null, structure: data.structure ?? null, site: data.site ?? null,
-      stages, aux, chain, report, runCount: all.length,
+      stages, aux, chain, report, runCount: all.length, otherCases: listed.otherCases,
     };
   } catch (e) {
     return fail("status", e.message);

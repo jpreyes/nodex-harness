@@ -7,7 +7,7 @@
 // =============================================================================
 
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { sha256 } from "./case.js";
 import { CONTRACT, CONTRACT_VERSION, ENGINE } from "./version.js";
@@ -75,6 +75,29 @@ export function listRuns(store) {
     .reverse()
     .map((d) => JSON.parse(readFileSync(join(root, d, "run_manifest.json"), "utf8")));
 }
+
+/** File name of the case a run was made from (the `source` of its case input); null when the manifest has none. */
+export function caseOfRun(manifest) {
+  const src = manifest?.inputs?.find((i) => i.role === "case")?.source;
+  return typeof src === "string" && src ? src.split(/[\\/]/).pop() : null;
+}
+
+/**
+ * Whether a run belongs to a case. Cases of one folder share a store, so the run's case file name decides.
+ * A run whose case file is no longer in the folder (renamed or removed) belongs to every case of it,
+ * and so does a manifest that names no case.
+ * @param {any} manifest @param {string} casePath
+ */
+export function runOfCase(manifest, casePath) {
+  const name = caseOfRun(manifest);
+  if (!name) return true;
+  const cp = resolve(casePath);
+  if (name.toLowerCase() === basename(cp).toLowerCase()) return true;
+  return !existsSync(join(dirname(cp), name));
+}
+
+/** The runs of one case in a store, newest first. @param {string} store @param {string} casePath */
+export const listCaseRuns = (store, casePath) => listRuns(store).filter((m) => runOfCase(m, casePath));
 
 /**
  * One stored run, with its hashes re-checked against the files on disk.

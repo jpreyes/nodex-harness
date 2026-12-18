@@ -65,7 +65,7 @@ test("MCP: initialize, tools/list and a hydro_run that records a run", async () 
 
     const tools = (await rpc("tools/list", {})).result.tools.map((t) => t.name);
     assert.deepEqual(tools, ["hydro_capabilities", "hydro_validate_case", "hydro_run", "hydro_list_runs", "hydro_show_run", "hydro_query",
-      "hydro_case_status", "hydro_adopt", "hydro_case_set", "hydro_streams", "hydro_import_hecras", "hydro_reach_apply"]);
+      "hydro_flood_extent", "hydro_case_status", "hydro_adopt", "hydro_case_set", "hydro_streams", "hydro_import_hecras", "hydro_reach_apply"]);
 
     const call = await rpc("tools/call", { name: "hydro_run", arguments: { op: "normal_depth", case: "caso.hidro.json" } });
     assert.equal(call.result.isError, false);

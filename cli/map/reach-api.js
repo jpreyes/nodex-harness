@@ -7,8 +7,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, basename, extname, resolve, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
-import { run, show } from "../../engine/src/index.js";
-import { listRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
+import { run, show, flood } from "../../engine/src/index.js";
+import { listCaseRuns, RUN_ID_RE } from "../../engine/src/run-store.js";
 import { returnPeriods } from "../../engine/src/mc/return-period.js";
 import { checkReach, mergeReach, applyProfiles, bridgeFromReach, culvertFromReach, ID_RE } from "../../engine/src/reach/reach.js";
 import { stationOfLine, frameOf, project } from "../../engine/src/reach/geo.js";
@@ -83,7 +83,7 @@ export function reachApi(ctx) {
   }
 
   function runsOf(adopted) {
-    return listRuns(STORE).filter((m) => STRUCT_OPS.includes(m.op)).map((m) => {
+    return listCaseRuns(STORE, CASE).filter((m) => STRUCT_OPS.includes(m.op)).map((m) => {
       let r = null;
       if (m.status === "ok") { try { r = JSON.parse(readFileSync(join(STORE, m.runId, "result.json"), "utf8")); } catch { /* listed anyway */ } }
       return { runId: m.runId, op: m.op, status: m.status, startedAt: m.startedAt, error: m.error?.message ?? null,
@@ -169,6 +169,13 @@ export function reachApi(ctx) {
       if (!s.ok) throw new HttpError(404, s.error.message);
       if (!STRUCT_OPS.includes(s.manifest.op)) bad(`la corrida ${id} es de ${s.manifest.op}`);
       return { ok: true, runId: id, op: s.manifest.op, status: s.manifest.status, intact: s.intact, startedAt: s.manifest.startedAt, error: s.manifest.error?.message ?? null, result: s.manifest.status === "ok" ? s.result : null };
+    }
+
+    if (route === "GET /api/flood") {
+      const id = url.searchParams.get("id");
+      if (!id || !RUN_ID_RE.test(id)) bad("id: no es un runId");
+      const fl = flood(STORE, id);
+      return fl.ok ? fl : { ok: false, runId: id, error: fl.error.message };
     }
 
     // ---------------------------------------------------------------- reach layout
