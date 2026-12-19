@@ -13,6 +13,7 @@ import { MC_EDITION } from "../mc/tables.js";
 import { KOI_PINNED_COMMIT } from "../koi.js";
 import { Docx } from "../report/docx.js";
 import { basinMap } from "../report/map-png.js";
+import { bridgeProfileFigure, bridgeSectionFigure, designFlowFigure, streamflowFigure, culvertFigure } from "../report/figures.js";
 import { hydraulicReach } from "../reach/reach.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -135,6 +136,11 @@ const VALUE_COLS = [{ head: "Parámetro", w: 5 }, { head: "Valor", w: 1.6, align
 const runNote = (r, extra = "") => `Fuente: ${[...new Set(r.result.values.map((v) => v.source).filter(Boolean))].join("; ")}. Corrida ${r.adopted.runId}${extra}.`;
 const flagsOf = (r) => (r.result.flags ?? []).map((f) => f.message);
 
+/** A figure drawn from the run's own stored numbers. It is a convenience: if it cannot be drawn, the tables carry the result. */
+function figure(d, r, make, widthCm) {
+  try { const f = make(); if (f) d.image(f.png, f.width, f.height, `${f.caption} Corrida ${r.adopted.runId}.`, widthCm); } catch { /* no figure */ }
+}
+
 function toVerify(d, r) {
   const items = flagsOf(r);
   if (!items.length) return;
@@ -188,6 +194,7 @@ function chapterStreamflow(d, r) {
   d.p(`Distribución ${res.frequency?.distribution ?? "—"} (koi-flow frecuencia.js), según 3.702.302: el modelo lo elige el proyectista.`);
   if (rows.length) d.table([{ head: "Período de retorno", w: 3 }, { head: "Q medio diario máximo (m³/s)", w: 3, align: "right" }], rows,
     { caption: "Caudales medios diarios máximos en la estación", source: `${MC_EDITION}, 3.702.3 y 3.702.302; datos DGA vía CR2. Corrida ${r.adopted.runId}.` });
+  figure(d, r, () => streamflowFigure(res));
   d.note("Son caudales medios diarios: el caudal de diseño es el máximo instantáneo, que se obtiene con el factor de conversión en el capítulo de hidrología.");
   toVerify(d, r);
 }
@@ -269,6 +276,7 @@ function chapterDesignFlow(d, r) {
     methods.map((m) => [m.role === "governs" ? { t: m.name, b: true } : m.name, m.role === "governs" ? "gobierna" : "contraste",
       ...Ts.map((T) => (m.values?.[T]?.Q == null ? { t: "fuera de alcance", i: true } : m.role === "governs" ? { t: fmt(m.values[T].Q, "m3/s"), b: true } : fmt(m.values[T].Q, "m3/s")))]),
     { caption: "Caudales por método", source: `Corrida ${r.adopted.runId}.` });
+  figure(d, r, () => designFlowFigure(res));
   const qd = Ts.map((T) => val(`q_design_T${T}`)).filter(Boolean);
   if (qd.length) d.p([`Caudales que pasan a la obra: `, ...qd.flatMap((q, k) => [k ? "; " : "", { t: `${q.label.replace(/^Caudal de diseño, /, "")}: ${fmtU(q.value, q.unit)}`, b: true }]), "."]);
   d.p(`El ingeniero adoptó este caudal con la justificación: «${r.adopted.justification}».`);
@@ -300,6 +308,7 @@ function chapterCulvert(d, r) {
     const cols = [{ head: "Q m³/s", w: 1, align: "right" }, { head: "He m", w: 1, align: "right" }, { head: "Control", w: 1.2 }];
     d.table([...cols, ...cols], rows2, { caption: "Curva de desempeño He(Q)", source: `Corrida ${r.adopted.runId}.`, small: true });
   }
+  figure(d, r, () => culvertFigure(res));
   toVerify(d, r);
 }
 
@@ -352,6 +361,7 @@ function chapterBridge(d, r) {
       prof.map((p, i) => [fmt(p.station, "m", 1), p.name ?? "", ...ks.flatMap((k) => [fmt(k.profile[i]?.wse, "m"), fmt(k.profile[i]?.V, "m/s")])]),
       { caption: "Eje hidráulico en el tramo", source: `Corrida ${r.adopted.runId}.`, small: true });
   }
+  figure(d, r, () => bridgeProfileFigure(res));
   bridgeHecras(d, r, ks);
 
   d.h(2, "Socavación");
@@ -365,6 +375,7 @@ function chapterBridge(d, r) {
   const abRows = ks.flatMap((k) => (k.abutments ?? []).map((a) => [k.kind === "design" ? "Diseño" : "Verificación", a.side === "left" ? "izquierdo" : "derecho", fmt(a.length_m, "m", 1), fmt(a.h, "m"), fmt(a.melville, "m"), fmt(a.luch, "m"), a.chosen === "Melville" ? "Melville" : "mayor", fmt(a.value, "m")]));
   if (abRows.length) d.table([{ head: "Caso", w: 1.6 }, { head: "Estribo", w: 1.2 }, { head: "L m", w: 0.9, align: "right" }, { head: "h m", w: 0.9, align: "right" }, { head: "Melville m", w: 1.2, align: "right" }, { head: "Liu m", w: 1, align: "right" }, { head: "Se toma", w: 1.1 }, { head: "Local m", w: 1, align: "right" }],
     abRows, { caption: "Socavación local en estribos", source: `${MC_EDITION}, ecs. 3.707.403(1).1 y 3.707.403(2).3. Corrida ${r.adopted.runId}.`, small: true });
+  figure(d, r, () => bridgeSectionFigure(res, r.snapshot?.inputs));
   bridgeHec18(d, r, ks);
   d.p("La cota de socavación de diseño, y con ella la de fundación, la adopta el ingeniero a partir de los valores del MC-V3.");
   toVerify(d, r);

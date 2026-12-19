@@ -10,6 +10,8 @@ import { run } from "../engine/src/index.js";
 import { writeRun } from "../engine/src/run-store.js";
 import { fmt } from "../engine/src/ops/report.js";
 import { basinMap } from "../engine/src/report/map-png.js";
+import { chart, niceTicks } from "../engine/src/report/chart-png.js";
+import { culvertFigure } from "../engine/src/report/figures.js";
 import { zip, crc32 } from "../engine/src/report/zip-writer.js";
 import { tmp, writeCase } from "./helpers.js";
 
@@ -109,6 +111,16 @@ test("report: a consistent chain gives a DOCX with every runId and the checks, n
   assert.ok(JSON.stringify(tables).includes(br.runId), "the run that gave a table is named in its source");
   // a table's caption and source are part of the table block, not blocks of their own
   assert.equal(b.blocks.filter((x) => x.t === "note" && typeof x.runs === "string" && tables.some((t) => t.source === x.runs)).length, 0);
+  // the figures are drawn from the adopted runs, name their run and are files of this run
+  const figs = b.blocks.filter((x) => x.t === "image");
+  assert.equal(out.result.report.figures, figs.length);
+  for (const [text, id] of [["Caudal peak por método", df], ["Eje hidráulico del tramo", br.runId], ["Sección del puente", br.runId]]) {
+    const f = figs.find((x) => x.caption.startsWith(text));
+    assert.ok(f, `figure: ${text}`);
+    assert.ok(f.caption.endsWith(`Corrida ${id}.`), "the figure names its run");
+    const png = readFileSync(join(dir, f.file));
+    assert.equal(png.readUInt32BE(0), 0x89504e47); assert.equal(png.readUInt32BE(16), f.pxW); assert.equal(png.readUInt32BE(20), f.pxH);
+  }
 });
 
 test("report: the structure built on another design_flow run is a broken chain → draft", async () => {
@@ -155,6 +167,7 @@ test("report: culvert with manual flows reports them and shows the failed check"
   const xml = docOf(out)["word/document.xml"].toString("utf8");
   assert.ok(xml.includes("Velocidad de salida con el caudal de diseño") && xml.includes("No cumple"));
   assert.ok(xml.includes("Curva de desempeño"));
+  assert.ok(xml.includes("Curva de desempeño de la alcantarilla: carga a la entrada"), "the performance curve is also a figure");
 });
 
 test("es-CL numbers, ZIP writer and basin map PNG", () => {
@@ -172,6 +185,12 @@ test("es-CL numbers, ZIP writer and basin map PNG", () => {
   assert.equal(m.png.readUInt32BE(16), 400); assert.equal(m.png.readUInt32BE(20), 300);
   assert.ok(m.extent_km[0] > 9 && m.extent_km[0] < 10, "0,1° of longitude at 32° S ≈ 9,4 km");
   assert.equal(basinMap({ features: [] }), null);
+  // XY chart: a PNG of the asked size; nothing to draw is null; ticks read well
+  const ch = chart({ width: 500, height: 300, lines: [{ pts: [[0, 1], [10, 3]], color: [0, 0, 0] }] });
+  assert.equal(ch.png.readUInt32BE(16), 500); assert.equal(ch.png.readUInt32BE(20), 300);
+  assert.equal(chart({ lines: [] }), null);
+  assert.deepEqual(niceTicks(0, 10, 5).ticks, [0, 2, 4, 6, 8, 10]);
+  assert.equal(culvertFigure({ tables: {} }), null);
 });
 
 test("report: the design flow built on another gauge run than the adopted streamflow is a broken chain", async () => {
